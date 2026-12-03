@@ -24,7 +24,8 @@ const groups = [
     ['/files','文件清理',FolderSearch], ['/files/python','环境清理',Boxes],
     ['/files/large','大文件',HardDrive], ['/files/duplicates','重复文件',Layers2],
     ['/files/ai','AI 资产',Sparkles], ['/files/matrix','空间分布',Layers2],
-    ]},
+    ['/files/quota','目录配额',HardDrive], ['/files/vault','回收站',Trash2],
+  ]},
   {label:'应用', links:[]},
 ] as const
 
@@ -37,7 +38,7 @@ function StatusBar({bytes, captureAuthorized}: {bytes:number; captureAuthorized:
     <span className="current-page">{current?.[1] ?? 'ReDesk'}{!isTauri() && <small className="mock-state">浏览器 Mock</small>}</span>
     <div className="status-items">
       <span className="status-item" title="桌面以普通用户运行，块采集和卸载按需授权"><ShieldCheck size={16}/>{captureAuthorized?'采集已授权':'按需授权'}</span>
-      <span className="status-item"><Archive size={16}/>应用回收站 <strong>{formatBytes(bytes)}</strong></span>
+      <NavLink to="/files/vault" className="status-item"><Archive size={16}/>应用回收站 <strong>{formatBytes(bytes)}</strong></NavLink>
       <div className="task-popover">
         <Button type="button" aria-expanded={expanded} aria-controls="task-list" onClick={()=>setExpanded(!expanded)}>
           <span className={tasks.length?'task-dot active':'task-dot'}/><span>任务 <strong>{tasks.length}</strong></span><ChevronDown size={15}/>

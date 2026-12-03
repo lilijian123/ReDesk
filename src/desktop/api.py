@@ -7,6 +7,7 @@ from .resources import ProcessService
 from .process_control import ProcessControl
 from .files import FileService
 from .python_environments import PythonEnvironmentService
+from .directory_governance import DirectoryService
 from ..platforms import system
 
 
@@ -19,6 +20,8 @@ class DesktopApi:
         self._file_workspaces = {tool: FileService(purpose=tool) for tool in ('cleanup','large','duplicates','matrix')}
         self._files = self._file_workspaces['cleanup']
         self._python_environments = PythonEnvironmentService()
+        self._directories = DirectoryService()
+        self._processes.set_trace_listener(self._directories.notify)
 
     def call(self, action, payload=None):
         try:
@@ -42,7 +45,7 @@ class DesktopApi:
                 'apps': {'busy':False,'generation':0},
                 'dependencies': {'busy':False,'generation':0},
                 'control': self._control.state(),
-                'directories': {'vault':[],'roots':[],'generation':0},
+                'directories': self._directories.state(),
                 'python_environments': self._python_environments.state(),
                 'long_trace': {'sessions':[]},
                 'ai': {'busy':False},
@@ -51,7 +54,7 @@ class DesktopApi:
         file_routes = {'scan': 'scan', 'scan_cancel': 'cancel', 'file_groups': 'groups', 'file_rows': 'rows',
                        'duplicates': 'duplicates', 'duplicates_cancel': 'cancel_duplicates', 'matrix': 'matrix',
                        'cleanup_preview': 'preview', 'cleanup_execute': 'execute', 'reports': 'reports'}
-        if action in ('duplicates', 'duplicates_cancel', 'file_groups', 'file_rows', 'matrix', 'scan', 'scan_cancel'):
+        if action in ('cleanup_execute', 'cleanup_preview', 'duplicates', 'duplicates_cancel', 'file_groups', 'file_rows', 'matrix', 'reports', 'scan', 'scan_cancel'):
             arguments = dict(data)
             workspace = arguments.pop('workspace', 'cleanup')
             if workspace not in self._file_workspaces:
@@ -73,10 +76,24 @@ class DesktopApi:
             'python_env_start': self._python_environments.start,
             'python_env_cancel': self._python_environments.cancel,
             'python_env_rows': self._python_environments.rows,
+            'python_env_preview': self._python_environments.preview,
+            'python_env_recycle': self._python_environments.recycle,
+            'directory_add': self._directories.add,
+            'directory_remove': self._directories.remove,
+            'directory_rows': self._directories.rows,
+            'vault_preview': self._directories.preview,
+            'vault_recycle': self._directories.recycle,
+            'vault_restore': self._directories.restore,
+            'vault_purge': self._vault_purge,
         }
         if action in routes:
             return routes[action](**data)
         raise ValueError('不支持的操作')
+
+    def _vault_purge(self, ids, confirmed, confirmation=''):
+        if confirmation != '删除':
+            raise ValueError('请输入「删除」以确认')
+        return self._directories.purge(ids, confirmed=confirmed)
 
     def _shutdown(self):
         if self._closed:
@@ -87,3 +104,4 @@ class DesktopApi:
         for service in self._file_workspaces.values():
             service.shutdown()
         self._python_environments.shutdown()
+        self._directories.shutdown()

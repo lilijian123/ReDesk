@@ -68,7 +68,7 @@ export function PythonEnvironments() {
 
   const columns: ColumnDef<PythonEnvironmentRow>[] = [
     {id:'selection',header:'选择',cell:({row:{original}})=><input type="radio" name="python-scan-selection"
-      aria-label={'选择 '+original.path} checked={selected?.id===original.id} disabled
+      aria-label={'选择 '+original.path} checked={selected?.id===original.id} disabled={!original.recyclable||busy}
       onChange={()=>setSelected(original)}/>},
     {accessorKey:'path',header:'路径',cell:({row:{original}})=><strong className="scan-ellipsis" title={original.path}>{original.path}</strong>},
     {accessorKey:'kind',header:'类型',cell:({row:{original}})=>kinds[original.kind]},
@@ -121,7 +121,7 @@ export function PythonEnvironments() {
         </aside>
       </div>
       <ResultMetrics count={selected?1:0} bytes={selected?.bytes??0}>
-        <button className="primary" disabled onClick={()=>void run(async()=>{
+        <button className="primary" disabled={busy||scan.busy||!selected} onClick={()=>void run(async()=>{
           if(selected) setPreview(await desktop('python_env_preview',{id:selected.id}))
         })}><Trash2 size={15}/>移入系统回收站</button>
       </ResultMetrics>
