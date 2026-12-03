@@ -8,6 +8,8 @@ from .process_control import ProcessControl
 from .files import FileService
 from .python_environments import PythonEnvironmentService
 from .directory_governance import DirectoryService
+from .dependencies import DependencyService
+from .resources import AppService
 from ..platforms import system
 
 
@@ -22,6 +24,8 @@ class DesktopApi:
         self._python_environments = PythonEnvironmentService()
         self._directories = DirectoryService()
         self._processes.set_trace_listener(self._directories.notify)
+        self._apps = AppService()
+        self._dependencies = DependencyService(self._directories.preview, recycle_residue=self._directories.recycle_residue)
 
     def call(self, action, payload=None):
         try:
@@ -36,14 +40,14 @@ class DesktopApi:
 
     def _dispatch(self, action, data):
         if action == 'bootstrap':
-            return {**{'theme':'light','model':'','models':[],'has_key':False,'settings_error':''}, 'platform': 'Linux', 'home': str(Path.home()), 'app_sources': []}
+            return {**{'theme':'light','model':'','models':[],'has_key':False,'settings_error':''}, 'platform': 'Linux', 'home': str(Path.home()), 'app_sources': list(system.APP_SOURCES)}
         if action == 'state':
             workspaces = {tool: service.state() for tool, service in self._file_workspaces.items()}
             return {
                 'memory': self._processes.state(),
                 'files': {**workspaces['cleanup'], 'workspaces': workspaces},
-                'apps': {'busy':False,'generation':0},
-                'dependencies': {'busy':False,'generation':0},
+                'apps': self._apps.state(),
+                'dependencies': self._dependencies.state(),
                 'control': self._control.state(),
                 'directories': self._directories.state(),
                 'python_environments': self._python_environments.state(),
@@ -85,6 +89,18 @@ class DesktopApi:
             'vault_recycle': self._directories.recycle,
             'vault_restore': self._directories.restore,
             'vault_purge': self._vault_purge,
+            'deps_scan': self._dependencies.scan,
+            'deps_rows': self._dependencies.rows,
+            'deps_details': self._dependencies.details,
+            'deps_preview': self._dependencies.preview,
+            'deps_uninstall': self._dependencies.uninstall,
+            'deps_residues': self._dependencies.residues,
+            'deps_residue_recycle': self._dependencies.residue_recycle,
+            'portable_register': self._dependencies.portable_register,
+            'portable_keep': self._dependencies.portable_keep,
+            'portable_preview': self._dependencies.portable_preview,
+            'apps_scan': self._apps.scan,
+            'app_rows': self._apps.rows,
         }
         if action in routes:
             return routes[action](**data)
@@ -105,3 +121,5 @@ class DesktopApi:
             service.shutdown()
         self._python_environments.shutdown()
         self._directories.shutdown()
+        self._apps.shutdown()
+        self._dependencies.shutdown()

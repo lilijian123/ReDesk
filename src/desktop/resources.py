@@ -442,3 +442,94 @@ class ProcessService:
             rows = capture.rows
             origin = rows[0][0] if capture.pid_devices and rows else None
         return mqsim_text(rows, device, origin)
+
+
+class AppService:
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._closed = False
+        self._cancel = threading.Event()
+        self._generation = 0
+        self._apps = ()
+        self._busy = False
+        self._error = ''
+        self._errors = ()
+        self._stage = '尚未扫描'
+        self._skipped = 0
+        self._elapsed = self._started = 0
+
+    def state(self):
+        with self._lock:
+            return _json({'busy': self._busy, 'count': len(self._apps), 'error': self._error,
+                    'errors': list(self._errors[:100]), 'stage': self._stage,
+                    'skipped': self._skipped,
+                    'elapsed': time.monotonic() - self._started if self._busy else self._elapsed})
+
+    def scan(self, roots=None):
+        if roots is not None:
+            if not isinstance(roots, (list, tuple)) or not roots or any(not isinstance(root, (str, Path)) for root in roots):
+                raise ValueError('无效的应用扫描目录')
+            roots = tuple(Path(root) for root in roots)
+        with self._lock:
+            if self._closed:
+                raise ValueError('应用服务已关闭')
+            if self._busy:
+                raise ValueError('应用扫描正在进行')
+            self._generation += 1
+            generation = self._generation
+            self._cancel = cancel = threading.Event()
+            self._apps, self._errors = (), ()
+            self._error, self._stage = '', '正在扫描'
+            self._skipped, self._elapsed = 0, 0
+            self._started, self._busy = time.monotonic(), True
+
+        def current():
+            return not self._closed and not cancel.is_set() and generation == self._generation
+
+        def progress(value):
+            with self._lock:
+                if current():
+                    self._stage = str(value.stage)
+
+        def run():
+            try:
+                result = system.scan_apps(roots, cancel, progress)
+                with self._lock:
+                    if current():
+                        self._apps, self._errors = result.apps, result.errors
+                        self._skipped, self._elapsed = result.skipped, result.elapsed
+                        self._stage = '已停止' if result.cancelled else '部分结果' if result.errors or result.skipped else '扫描完成'
+            except Exception as error:
+                with self._lock:
+                    if current():
+                        self._error, self._stage = str(error), '扫描失败'
+                        self._elapsed = time.monotonic() - self._started
+            finally:
+                with self._lock:
+                    if current():
+                        self._busy = False
+
+        threading.Thread(target=run, daemon=True, name='desktop-app-scan').start()
+        return self.state()
+
+    def rows(self, offset=0, limit=100, query='', source=''):
+        offset, limit = _page(offset, limit)
+        query = str(query).strip().casefold()
+        with self._lock:
+            rows = [(index, app) for index, app in enumerate(self._apps)
+                    if (not source or app.source == source) and (not query or query in
+                        ' '.join((app.name, app.version, app.publisher, str(app.path or ''))).casefold())]
+        return {'total': len(rows), 'rows': [{'id': str(index), 'name': app.name,
+            'source': app.source, 'version': app.version, 'publisher': app.publisher,
+            'drive': app.drive, 'path': str(app.path) if app.path else ''}
+            for index, app in rows[offset:offset + limit]]}
+
+    def shutdown(self):
+        with self._lock:
+            self._closed = True
+            self._generation += 1
+            self._cancel.set()
+            if self._busy:
+                self._stage = '已请求停止'
+                self._elapsed = time.monotonic() - self._started
+            self._busy = False

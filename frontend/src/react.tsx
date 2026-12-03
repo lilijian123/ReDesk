@@ -13,6 +13,7 @@ import { formatBytes } from './lib/format'
 import { usePythonStream } from './lib/usePythonStream'
 import { MemoryPage } from './pages/Memory'
 import { FilesPage } from './pages/Files'
+import { AppsPage } from './pages/Apps'
 import './react.css'
 
 const client = new QueryClient({defaultOptions:{queries:{retry:false, staleTime:1000, refetchOnWindowFocus:false}}})
@@ -26,7 +27,7 @@ const groups = [
     ['/files/ai','AI 资产',Sparkles], ['/files/matrix','空间分布',Layers2],
     ['/files/quota','目录配额',HardDrive], ['/files/vault','回收站',Trash2],
   ]},
-  {label:'应用', links:[]},
+  {label:'应用', links:[['/apps','应用清理',PackageOpen], ]},
 ] as const
 
 function StatusBar({bytes, captureAuthorized}: {bytes:number; captureAuthorized:boolean}) {
@@ -116,6 +117,7 @@ function App() {
     <Route index element={<Navigate replace to="/memory"/>}/>
     <Route path="memory" element={<MemoryPage/>}/>
     <Route path="files/:tool?" element={<FilesPage/>}/>
+    <Route path="apps" element={<AppsPage/>}/>
     <Route path="*" element={<Navigate replace to="/memory"/>}/>
   </Route></Routes>
 }
