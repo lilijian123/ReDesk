@@ -6,6 +6,7 @@ import psutil
 from .resources import ProcessService
 from .process_control import ProcessControl
 from .files import FileService
+from .python_environments import PythonEnvironmentService
 from ..platforms import system
 
 
@@ -17,6 +18,7 @@ class DesktopApi:
         self._control = ProcessControl()
         self._file_workspaces = {tool: FileService(purpose=tool) for tool in ('cleanup','large','duplicates','matrix')}
         self._files = self._file_workspaces['cleanup']
+        self._python_environments = PythonEnvironmentService()
 
     def call(self, action, payload=None):
         try:
@@ -41,7 +43,7 @@ class DesktopApi:
                 'dependencies': {'busy':False,'generation':0},
                 'control': self._control.state(),
                 'directories': {'vault':[],'roots':[],'generation':0},
-                'python_environments': {'busy':False,'files_seen':0,'phase':'idle','generation':0},
+                'python_environments': self._python_environments.state(),
                 'long_trace': {'sessions':[]},
                 'ai': {'busy':False},
                 'demo': {'running':False,'path':''},
@@ -49,7 +51,7 @@ class DesktopApi:
         file_routes = {'scan': 'scan', 'scan_cancel': 'cancel', 'file_groups': 'groups', 'file_rows': 'rows',
                        'duplicates': 'duplicates', 'duplicates_cancel': 'cancel_duplicates', 'matrix': 'matrix',
                        'cleanup_preview': 'preview', 'cleanup_execute': 'execute', 'reports': 'reports'}
-        if action in ('file_groups', 'file_rows', 'matrix', 'scan', 'scan_cancel'):
+        if action in ('duplicates', 'duplicates_cancel', 'file_groups', 'file_rows', 'matrix', 'scan', 'scan_cancel'):
             arguments = dict(data)
             workspace = arguments.pop('workspace', 'cleanup')
             if workspace not in self._file_workspaces:
@@ -68,6 +70,9 @@ class DesktopApi:
             'process_select': self._processes.select,
             'process_stop': self._processes.stop,
             'process_trace': self._processes.trace,
+            'python_env_start': self._python_environments.start,
+            'python_env_cancel': self._python_environments.cancel,
+            'python_env_rows': self._python_environments.rows,
         }
         if action in routes:
             return routes[action](**data)
@@ -81,3 +86,4 @@ class DesktopApi:
         self._control.shutdown()
         for service in self._file_workspaces.values():
             service.shutdown()
+        self._python_environments.shutdown()

@@ -21,7 +21,9 @@ const groups = [
     ['/memory','内存监测',Cpu],
   ]},
   {label:'清理', links:[
-    ['/files','文件清理',FolderSearch], ['/files/large','大文件',HardDrive], ['/files/matrix','空间分布',Layers2],
+    ['/files','文件清理',FolderSearch], ['/files/python','环境清理',Boxes],
+    ['/files/large','大文件',HardDrive], ['/files/duplicates','重复文件',Layers2],
+    ['/files/ai','AI 资产',Sparkles], ['/files/matrix','空间分布',Layers2],
     ]},
   {label:'应用', links:[]},
 ] as const

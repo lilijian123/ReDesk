@@ -1,6 +1,4 @@
-type PythonEnvironmentPreview = {token:string;path:string;bytes:number}
-type PythonEnvironmentRow = {id:string;path:string;kind:string;bytes:number}
-type PythonEnvironmentState = {job_id:string;generation:number;busy:boolean;phase:string;files_seen:number;skipped:number;total:number;errors:string[]}
+import type { PythonEnvironmentPreview, PythonEnvironmentRow, PythonEnvironmentState } from '../pages/PythonEnvironments'
 import type { Theme } from './store'
 
 export type Key = [pid: number, created: number]
