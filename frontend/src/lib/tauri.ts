@@ -1,0 +1,47 @@
+import { invoke, isTauri } from '@tauri-apps/api/core'
+import { open } from '@tauri-apps/plugin-dialog'
+import type { Key, Reply, Transport } from './contracts'
+import { createMock } from './mock'
+
+export function unwrap<T>(reply: Reply<T>): T {
+  if (!reply || typeof reply.ok !== 'boolean') throw new Error('无效的桌面服务响应')
+  if (!reply.ok) throw new Error(reply.error)
+  return reply.data
+}
+
+export function errorMessage(error: unknown) {
+  return typeof error === 'string' ? error : error instanceof Error ? error.message : '桌面操作未完成'
+}
+
+const mock = createMock()
+export const desktop: Transport = async (action, ...args) => {
+  try {
+    if (!isTauri()) return await mock(action, ...args)
+    return unwrap(await invoke('desktop_call', {action, payload: args[0] ?? {}}))
+  } catch (error) {
+    throw new Error(errorMessage(error))
+  }
+}
+
+export async function pickFolder() {
+  if (!isTauri()) return '/home/demo/Downloads'
+  return open({directory: true, multiple: false})
+}
+
+export async function pickTraceFile() {
+  if (!isTauri()) return '/home/demo/Downloads/sample.log'
+  return open({directory: false, multiple: false})
+}
+
+export async function exportTrace(key: Key, device: string): Promise<{path: string; count: number} | null> {
+  if (!isTauri()) {
+    const url = URL.createObjectURL(new Blob(['0 0 100 8 1\n'], {type: 'text/plain'}))
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = 'io-demo.trace'
+    anchor.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    return {path: anchor.download, count: 1}
+  }
+  return invoke('export_trace', {key, device})
+}

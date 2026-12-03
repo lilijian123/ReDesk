@@ -1,0 +1,122 @@
+type PythonEnvironmentPreview = {token:string;path:string;bytes:number}
+type PythonEnvironmentRow = {id:string;path:string;kind:string;bytes:number}
+type PythonEnvironmentState = {job_id:string;generation:number;busy:boolean;phase:string;files_seen:number;skipped:number;total:number;errors:string[]}
+import type { Theme } from './store'
+
+export type Key = [pid: number, created: number]
+export type Workspace = 'cleanup' | 'large' | 'duplicates' | 'matrix'
+export type Page<T> = {rows: T[]; total: number}
+type Pagination = {offset?: number; limit?: number; query?: string}
+export type ProcessRow = {id: string; key: Key; name: string; rss: number | null; depth: number}
+export type Point = [number, number | null]
+export type Fields = Record<string, string | number | boolean | null>
+export type BlockState = {active: boolean; stopping: boolean; partial: boolean; status: string; count: number; devices: Record<string, number>; attributed_threads?: number; capture_devices?: string[]}
+export type LongTraceOptions = {
+  stop_on_close: boolean; stop_on_target_exit: boolean; min_free_bytes?: number;
+  buffer_kib?: number; buffer_count?: number;
+}
+export type LongTracePhase = 'starting'|'running'|'stopping'|'stopped'|'failed'
+export type LongTraceSample = {elapsed_seconds:number; read_bytes:number; write_bytes:number; read_count:number; write_count:number}
+export type LongTraceSession = {
+  id:string; pid:number|null; created:number|null; devices:string[]; directory:string; options:LongTraceOptions;
+  status:LongTracePhase; started_at:number|null; ended_at:number|null; reason:string|null;
+  bytes_written:number; read_count:number; write_count:number; read_bytes:number; write_bytes:number; dropped:number|null;
+  raw_path:string; target_alive:boolean|null; free_bytes:number|null; samples:LongTraceSample[];
+  export:{status:'idle'|'running'|'done'|'failed'; processed_bytes:number; total_bytes:number; rows:number; path:string|null; paths:string[]; error:string|null};
+  error:string|null;
+}
+export type LongTraceState = {sessions:LongTraceSession[]}
+export type Selected = {
+  key: Key; name: string; rss: number | null; details?: Fields | null;
+  report?: {metrics: Record<string, number | null>; curves: Record<string, Point[]>; threads: Fields[]; open_files: Fields[]; mappings: Fields[]; findings?: Fields[]} | null;
+  trace?: {active: boolean; status?: string; events: Fields[]}; block_trace?: BlockState | null; message?: string
+}
+export type FileState = {generation: number; busy: boolean; roots: string[]; status: string; errors: string[]; metrics?: {files:number; bytes:number; completed:boolean; targets:number}; progress?: {done:number; total:number; stage:string; skipped?:number}; duplicates: {busy: boolean; job: number; complete: boolean; message?: string; done?:number; total?:number; stage?:string}}
+export type FileRow = {id: string; name: string; path: string; bytes: number; risk: string; readonly: boolean; reason: string; group: string; category?:string}
+export type Group = {id: string; name: string; count: number; bytes: number; risk: string; reason: string; category?: string; recommended?: boolean; keep_one: boolean; keep_suggestions?: {oldest:string; newest:string; shallowest:string}}
+export type Preview = {token: string; count: number; bytes: number; medium: boolean; files: {path: string; bytes: number}[]; notes: {name: string; risk: string; reason: string}[]}
+export type Receipt = {timestamp: number; success: number; skipped: number; failed: number; message: string; bytes: number; results: {path: string; state: string; message: string}[]}
+export type VaultItem = {id: string; original: string; bytes: number; status: string; source: string}
+export type Root = {id: string; path: string; generation: number; status: string; bytes: number | null; limit_bytes: number; over_bytes: number}
+export type VaultPreview = {token: string; files: {path: string; bytes: number}[]; notes?: {name:string; risk:string; reason:string}[]}
+export type AppRow = {id: string; name: string; publisher: string; version: string; source: string; path: string}
+export type DependencyRow = {id: string; name: string; source: string; config_only: boolean; orphan: boolean; keep: boolean; present?: boolean; uninstall_available?: boolean; version?: string; path?: string}
+export type Dependency = DependencyRow & {dependencies: DependencyRow[]; reverse_dependencies: DependencyRow[]; dependency_status: string; is_dependency?: boolean}
+export type Residues = {token: string; complete: boolean; review_only?: {path:string; owner:string; evidence:string}[]; notes: string[]; items: {id: string; path: string; bytes: number; owner?: string; evidence?: string}[]}
+export type Plan = {token: string; source?: string; registered_files?: {package:string; path:string; kind:string}[]; file_list_complete?: boolean; notes?: string[]; changes?: string[]; affected?: DependencyRow[]; message?: string; permission?: string}
+export type Boot = {theme: Theme; model: string; models: string[]; has_key: boolean; settings_error: string; platform: string; home: string; app_sources: string[]}
+export type DesktopState = {
+  memory: {selected: Selected | null; total: number; available: number; percent: number | null; process_count: number};
+  python_environments: PythonEnvironmentState;
+  long_trace: LongTraceState;
+  files: {workspaces: Record<Workspace, FileState>};
+  apps: {generation: number; busy: boolean; stage: string; error?: string};
+  dependencies: {generation: number; busy: boolean; stage?: string; error?: string; errors?: string[]; result?: {residues?: Residues}};
+  directories: {generation: number; roots: Root[]; vault: VaultItem[]};
+  control: {capabilities: {available?: boolean; cpu?: boolean; memory?: boolean; io?: boolean; scope?: string; reason?: string; devices?: {id: string; label: string}[]}; managed: {key: Key; active: boolean}[]};
+  ai: {busy: boolean; request?: number; text?: string; error?: string; target?: string};
+  demo: {running: boolean; path: string};
+}
+type WorkspaceCall = {workspace: Workspace}
+type Scoped = WorkspaceCall & {tool?: Workspace; scope?: string}
+export type FileAi = Scoped & ({id: string} | {group: string})
+type FileSelection = {groups?: string[]; recommended?: boolean; keep?: 'oldest'|'newest'|'shallowest'; scope?: string; query?: string; minimum?: number}
+export type Calls = {
+  bootstrap: [undefined, Boot]; state: [undefined, DesktopState];
+  python_env_start: [{roots?: string[]}, PythonEnvironmentState];
+  python_env_cancel: [undefined, PythonEnvironmentState];
+  python_env_rows: [Pagination & {kind?: string; sort?: string; descending?: boolean}, Page<PythonEnvironmentRow>];
+  python_env_preview: [{id: string}, PythonEnvironmentPreview];
+  python_env_recycle: [{token: string; confirmed: true}, {path: string}];
+  process_icons: [{keys: Key[]}, {icons: Record<string, string>; pending: boolean}];
+  process_rows: [Pagination & {tree?: boolean; sort?: string}, Page<ProcessRow>];
+  process_select: [{key: Key}, Selected];
+  process_stop: [{key: Key; confirmed: true}, {message: string; exited: boolean}];
+  process_trace: [{enabled: boolean}, unknown];
+  process_limit_apply: [{key: Key; confirmed: true; cpu_cores?: number; memory_bytes?: number; hard_memory?: boolean; device?: string; read_bps?: number; write_bps?: number}, unknown];
+  process_limit_clear: [{key: Key; confirmed: true}, unknown];
+  long_trace_devices: [{key?:Key}, {path:string; label:string; suggested:boolean}[]];
+  long_trace_start: [{pid:number|null; created:number|null; devices:string[]; directory:string; options:LongTraceOptions}, LongTraceState];
+  long_trace_stop: [{id:string}, unknown];
+  long_trace_convert: [{id:string}, unknown];
+  long_trace_open: [{id:string; kind:'raw'|'mqsim'}, {path:string}];
+  block_trace: [{key: Key; enabled: boolean; path?: string; whole_device?: boolean; pid_devices?: boolean; device_paths?: string[]}, BlockState | null];
+  scan: [{workspace: Workspace; roots: string[]; kind: 'folder'; minimum?: number}, FileState];
+  scan_cancel: [WorkspaceCall, unknown];
+  file_groups: [Scoped & {query?: string; risk?: string; category?: string; minimum?: number}, Group[]];
+  file_rows: [Scoped & Pagination & {group?: string; minimum?: number; risk?: string; category?: string; sort?: string; descending?: boolean}, Page<FileRow>];
+  matrix: [WorkspaceCall & {scope?: string; relative: string}, {path: string; relative: string; parent: string; nodes: {id: string; name: string; bytes: number; directory: boolean; relative: string}[]}];
+  duplicates: [WorkspaceCall & {scope?: string; minimum: number}, unknown]; duplicates_cancel: [WorkspaceCall, unknown];
+  cleanup_preview: [WorkspaceCall & {tool?: Workspace; ids: string[] | FileSelection}, Preview];
+  cleanup_execute: [{workspace: Workspace; token: string; confirm_medium: boolean}, Receipt];
+  reports: [WorkspaceCall, Receipt[]];
+  directory_add: [{path: string; limit_bytes: number}, {id: string}];
+  directory_remove: [{id: string}, unknown];
+  directory_rows: [Pagination & {id: string}, Page<FileRow>];
+  vault_preview: [{paths: string[]; source: 'quota'}, VaultPreview];
+  vault_recycle: [{token: string; confirmed: true}, {message?: string; error?: string}];
+  vault_restore: [{id: string; destination: string; confirmed: true}, unknown];
+  vault_purge: [{ids: string[]; confirmed: true; confirmation: string}, unknown];
+  apps_scan: [{roots?: string[] | null}, unknown];
+  app_rows: [Pagination & {source?: string}, Page<AppRow>];
+  deps_scan: [undefined, unknown];
+  deps_rows: [Pagination & {orphans?: boolean; config_only?: boolean}, Page<DependencyRow>];
+  deps_details: [{id: string}, Dependency];
+  deps_preview: [{ids: string[]; purge: boolean}, Plan];
+  deps_uninstall: [{token: string; confirmed: true}, {message?: string; error?: string; residues?: Residues}];
+  deps_residues: [undefined, Residues | null];
+  deps_residue_recycle: [{token: string; ids: string[]; confirmed: true}, {residues: Residues; message?: string}];
+  portable_register: [{path: string; name: string; dependencies: string[] | null; is_dependency: boolean}, DependencyRow];
+  portable_keep: [{id: string; keep: boolean}, unknown];
+  portable_preview: [{id: string}, VaultPreview];
+  settings_save: [{theme?: Theme; model?: string; key?: string}, Pick<Boot, "theme" | "model" | "models" | "has_key" | "settings_error">];
+  settings_clear_key: [undefined, Pick<Boot, "theme" | "model" | "models" | "has_key" | "settings_error">];
+  ai: [{mode: 'analyze' | 'predict' | 'cleanup'; file?: FileAi}, unknown];
+  ai_request: [{request: number}, {messages: {role: string; content: string}[]}];
+  ai_cancel: [undefined, unknown];
+  demo: [{enabled: boolean}, unknown];
+}
+export type Action = keyof Calls
+export type Args<A extends Action> = Calls[A][0] extends undefined ? [] : [Calls[A][0]]
+export type Reply<T> = {ok: true; data: T} | {ok: false; error: string}
+export type Transport = <A extends Action>(action: A, ...args: Args<A>) => Promise<Calls[A][1]>

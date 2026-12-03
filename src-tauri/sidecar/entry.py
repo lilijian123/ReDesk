@@ -73,6 +73,8 @@ def serve(settings_dir, host_pid=None):
                     reply = api.call(action, payload)
             send(id, reply)
 
+        publisher = threading.Thread(target=publish, name='desktop-state-events', daemon=True)
+        publisher.start()
         shutdown_id = None
         try:
             with (ThreadPoolExecutor(max_workers=1, thread_name_prefix='desktop-actions') as actions,
@@ -87,6 +89,7 @@ def serve(settings_dir, host_pid=None):
                     (controls if control else actions).submit(dispatch, id, action, payload)
         finally:
             stop_events.set()
+            publisher.join()
             api._shutdown()
         if shutdown_id is not None:
             send(shutdown_id, {'ok': True, 'data': None})
