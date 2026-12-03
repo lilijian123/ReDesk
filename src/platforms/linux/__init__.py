@@ -11,6 +11,7 @@ from .icons import load_app_icons, load_process_icons
 from .processes import stop_process
 from .watch import DirectoryWatch
 from .analysis import sample_memory_breakdown, thread_identity
+from .process_trace import FileTrace
 from .identity import process_created
 
 
