@@ -5,6 +5,7 @@ import threading
 import psutil
 from .resources import ProcessService
 from .process_control import ProcessControl
+from .files import FileService
 from ..platforms import system
 
 
@@ -14,6 +15,8 @@ class DesktopApi:
         self._lock = threading.RLock()
         self._processes = ProcessService()
         self._control = ProcessControl()
+        self._file_workspaces = {tool: FileService(purpose=tool) for tool in ('cleanup','large','duplicates','matrix')}
+        self._files = self._file_workspaces['cleanup']
 
     def call(self, action, payload=None):
         try:
@@ -30,9 +33,10 @@ class DesktopApi:
         if action == 'bootstrap':
             return {**{'theme':'light','model':'','models':[],'has_key':False,'settings_error':''}, 'platform': 'Linux', 'home': str(Path.home()), 'app_sources': []}
         if action == 'state':
+            workspaces = {tool: service.state() for tool, service in self._file_workspaces.items()}
             return {
                 'memory': self._processes.state(),
-                'files': {'workspaces':{}},
+                'files': {**workspaces['cleanup'], 'workspaces': workspaces},
                 'apps': {'busy':False,'generation':0},
                 'dependencies': {'busy':False,'generation':0},
                 'control': self._control.state(),
@@ -42,6 +46,15 @@ class DesktopApi:
                 'ai': {'busy':False},
                 'demo': {'running':False,'path':''},
             }
+        file_routes = {'scan': 'scan', 'scan_cancel': 'cancel', 'file_groups': 'groups', 'file_rows': 'rows',
+                       'duplicates': 'duplicates', 'duplicates_cancel': 'cancel_duplicates', 'matrix': 'matrix',
+                       'cleanup_preview': 'preview', 'cleanup_execute': 'execute', 'reports': 'reports'}
+        if action in ('file_groups', 'file_rows', 'matrix', 'scan', 'scan_cancel'):
+            arguments = dict(data)
+            workspace = arguments.pop('workspace', 'cleanup')
+            if workspace not in self._file_workspaces:
+                raise ValueError('未知的文件工具')
+            return getattr(self._file_workspaces[workspace], file_routes[action])(**arguments)
         if action in ('process_limit_apply', 'process_limit_clear'):
             with self._lock:
                 selected = self._processes.state().get('selected')
@@ -66,3 +79,5 @@ class DesktopApi:
         self._closed = True
         self._processes.shutdown()
         self._control.shutdown()
+        for service in self._file_workspaces.values():
+            service.shutdown()

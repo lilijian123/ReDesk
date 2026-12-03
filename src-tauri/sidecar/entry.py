@@ -99,6 +99,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--settings-dir', type=Path)
     parser.add_argument('--host-pid', type=int)
+    parser.add_argument('--scan-worker', nargs=3)
     parser.add_argument('--duration', type=float, default=120)
     args = parser.parse_args()
     if getattr(sys, 'frozen', False):
@@ -106,7 +107,11 @@ if __name__ == '__main__':
             os.environ['LD_LIBRARY_PATH'] = os.environ['LD_LIBRARY_PATH_ORIG']
         else:
             os.environ.pop('LD_LIBRARY_PATH', None)
-    if args.settings_dir:
+    if args.scan_worker:
+        from src.core.system_scan import run_worker
+        root, target, minimum = args.scan_worker
+        run_worker(root, target, int(minimum))
+    elif args.settings_dir:
         if hasattr(os, 'geteuid') and os.geteuid() == 0:
             parser.error('请以普通用户启动 ReDesk')
         serve(args.settings_dir, args.host_pid)

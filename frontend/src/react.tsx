@@ -12,6 +12,7 @@ import { usePreferences, useTasks, type BackgroundTask } from './lib/store'
 import { formatBytes } from './lib/format'
 import { usePythonStream } from './lib/usePythonStream'
 import { MemoryPage } from './pages/Memory'
+import { FilesPage } from './pages/Files'
 import './react.css'
 
 const client = new QueryClient({defaultOptions:{queries:{retry:false, staleTime:1000, refetchOnWindowFocus:false}}})
@@ -20,6 +21,7 @@ const groups = [
     ['/memory','内存监测',Cpu],
   ]},
   {label:'清理', links:[
+    ['/files','文件清理',FolderSearch], ['/files/large','大文件',HardDrive], ['/files/matrix','空间分布',Layers2],
     ]},
   {label:'应用', links:[]},
 ] as const
@@ -110,6 +112,7 @@ function App() {
   return <Routes><Route element={<DesktopLayout/>}>
     <Route index element={<Navigate replace to="/memory"/>}/>
     <Route path="memory" element={<MemoryPage/>}/>
+    <Route path="files/:tool?" element={<FilesPage/>}/>
     <Route path="*" element={<Navigate replace to="/memory"/>}/>
   </Route></Routes>
 }
