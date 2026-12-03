@@ -3,12 +3,15 @@
 from pathlib import Path
 import threading
 import psutil
+from .resources import ProcessService
+from ..platforms import system
 
 
 class DesktopApi:
     def __init__(self, settings_dir=None):
         self._closed = False
         self._lock = threading.RLock()
+        self._processes = ProcessService()
 
     def call(self, action, payload=None):
         try:
@@ -26,7 +29,7 @@ class DesktopApi:
             return {**{'theme':'light','model':'','models':[],'has_key':False,'settings_error':''}, 'platform': 'Linux', 'home': str(Path.home()), 'app_sources': []}
         if action == 'state':
             return {
-                'memory': {'selected': None, 'total':0, 'available':0, 'process_count':0},
+                'memory': self._processes.state(),
                 'files': {'workspaces':{}},
                 'apps': {'busy':False,'generation':0},
                 'dependencies': {'busy':False,'generation':0},
@@ -38,7 +41,9 @@ class DesktopApi:
                 'demo': {'running':False,'path':''},
             }
         routes = {
-
+            'process_rows': self._processes.rows,
+            'process_icons': self._processes.icons,
+            'process_select': self._processes.select,
         }
         if action in routes:
             return routes[action](**data)
@@ -48,3 +53,4 @@ class DesktopApi:
         if self._closed:
             return
         self._closed = True
+        self._processes.shutdown()

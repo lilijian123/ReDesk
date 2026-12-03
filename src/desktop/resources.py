@@ -1,0 +1,444 @@
+"""Threaded desktop adapters over the existing read-only resource samplers."""
+from dataclasses import asdict, is_dataclass
+import base64
+import math
+from pathlib import Path
+import threading
+import time
+
+import psutil
+
+from ..core.memory import MemoryHistory, sample_memory
+from ..core.process_analysis import AnalysisHistory, sample_analysis
+from ..core.processes import (cpu_percentage, matching_process, sample_process_details,
+                              summarize_memory)
+from ..platforms import system
+
+
+def _json(value):
+    if is_dataclass(value):
+        value = asdict(value)
+    if isinstance(value, dict):
+        return {str(key): _json(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_json(item) for item in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, Path):
+        return str(value)
+    return value
+
+
+def _page(offset, limit):
+    if type(offset) is not int or type(limit) is not int or offset < 0 or limit < 1:
+        raise ValueError('无效的分页参数')
+    return offset, min(limit, 200)
+
+
+def _key(value):
+    if not isinstance(value, (tuple, list)) or len(value) != 2:
+        raise ValueError('无效的进程身份')
+    pid, created = value
+    if (type(pid) is not int or pid <= 0 or type(created) not in (int, float)
+            or not math.isfinite(created) or created <= 0):
+        raise ValueError('无效的进程身份')
+    return pid, created
+
+
+def _report_json(report):
+    result = _json({name: getattr(report, name) for name in
+        ('key', 'metrics', 'seconds', 'samples', 'deep_age', 'deep_at')})
+    result['curves'] = {}
+    for name, points in report.curves.items():
+        indices = sorted({round(index * (len(points) - 1) / 59) for index in range(60)}) if len(points) > 60 else range(len(points))
+        result['curves'][name] = _json([points[index] for index in indices])
+    for name in ('threads', 'open_files', 'mappings', 'findings', 'errors'):
+        result[name] = _json(getattr(report, name)[:200])
+    return result
+
+
+class ProcessService:
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._closed = threading.Event()
+        self._fast_wake, self._deep_wake = threading.Event(), threading.Event()
+        self._icon_wake = threading.Event()
+        self._icons, self._icon_queue, self._icon_pending = {}, {}, set()
+        self._memory_history = MemoryHistory()
+        self._history = AnalysisHistory()
+        self._snapshot = None
+        self._rows = ()
+        self._parents = {}
+        self._key = None
+        self._name = ''
+        self._generation = 0
+        self._details = self._previous_details = self._report = None
+        self._sample_at = None
+        self._trace = None
+        self._block_trace = None
+        self._trace_requested = False
+        self._trace_listener = None
+        self._trace_seen = set()
+        self._message = ''
+        self._stopping = False
+        # Deep reads can block on OS permissions and large mappings. They never
+        # share a worker with the basic sampler or whole-process-list sampler.
+        self._threads = [threading.Thread(target=lambda: self._loop(self._sample_all, 1),
+                                          daemon=True, name='desktop-process-list'),
+                         threading.Thread(target=lambda: self._loop(self._sample_selected, 1, self._fast_wake),
+                                          daemon=True, name='desktop-process-basic'),
+                         threading.Thread(target=lambda: self._loop(self._sample_deep, 5, self._deep_wake),
+                                          daemon=True, name='desktop-process-deep'),
+                         threading.Thread(target=lambda: self._loop(self._load_icons, 60, self._icon_wake),
+                                          daemon=True, name='desktop-process-icons')]
+        for worker in self._threads:
+            worker.start()
+
+    def _loop(self, action, interval, wake=None):
+        wake = wake or self._closed
+        while not self._closed.is_set():
+            try:
+                action()
+            except Exception as error:
+                # Sampling failures must not silently kill future refreshes.
+                with self._lock:
+                    if not self._closed.is_set() and self._key:
+                        self._message = str(error)
+            wake.wait(interval)
+            if wake is not self._closed:
+                wake.clear()
+
+    def _sample_all(self):
+        snapshot = sample_memory(self._memory_history)
+        with self._lock:
+            if not self._closed.is_set():
+                self._snapshot, self._rows = snapshot, snapshot.processes
+                self._parents = {row.key: row.parent_key for row in snapshot.processes if row.parent_key is not None}
+                active = {row.key for row in self._rows}
+                self._icons = {key:data for key,data in self._icons.items() if key in active}
+                self._icon_queue = {key:None for key in self._icon_queue if key in active}
+                self._icon_pending.intersection_update(active)
+
+    def icons(self, keys):
+        if not isinstance(keys, list) or len(keys)>32:
+            raise ValueError('每次最多请求32个可见进程图标')
+        keys = tuple(dict.fromkeys(_key(key) for key in keys))
+        with self._lock:
+            if self._closed.is_set(): raise ValueError('资源服务已关闭')
+            active = {row.key:row.key for row in self._rows}
+            if any(key not in active for key in keys): raise ValueError('进程已退出或身份已变化')
+            keys = tuple(active[key] for key in keys)
+            for key in keys:
+                if key not in self._icons and key not in self._icon_pending and len(self._icon_pending)<128:
+                    self._icon_pending.add(key)
+                    self._icon_queue[key] = None
+            if self._icon_queue: self._icon_wake.set()
+            return {'icons': {f'{key[0]}:{key[1]}':self._icons[key] for key in keys if key in self._icons},
+                    'pending':any(key not in self._icons for key in keys)}
+
+    def _load_icons(self):
+        with self._lock:
+            keys = tuple(self._icon_queue)[:32]
+            for key in keys: self._icon_queue.pop(key, None)
+        if not keys or self._closed.is_set(): return
+        try:
+            images = system.load_process_icons(keys, self._closed)
+        except Exception:
+            images = {}
+        with self._lock:
+            active = {row.key for row in self._rows}
+            for key in keys:
+                self._icon_pending.discard(key)
+                if key not in active or self._closed.is_set(): continue
+                data = images.get(key, b'')
+                if isinstance(data, tuple) and data[0] == 'image/svg+xml':
+                    mime, data = data
+                else:
+                    mime = 'image/png'
+                    if not isinstance(data, bytes) or not data.startswith(b'\x89PNG\r\n\x1a\n'):
+                        data = b''
+                self._icons[key] = (f'data:{mime};base64,' + base64.b64encode(data).decode('ascii')
+                                    if data and len(data) <= 65536 else '')
+            if self._icon_queue: self._icon_wake.set()
+
+    def _selection(self):
+        with self._lock:
+            return self._key, self._generation
+
+    def _current(self, key, generation):
+        return not self._closed.is_set() and key == self._key and generation == self._generation
+
+    def _sample_selected(self):
+        key, generation = self._selection()
+        if not key:
+            return
+        self._notify_trace()
+        try:
+            sample = sample_analysis(key)
+            with self._lock:
+                if not self._current(key, generation):
+                    return
+                self._report = self._history.add(sample)
+                self._sample_at = sample.captured_at
+            details = sample_process_details(key)
+            with self._lock:
+                if self._current(key, generation):
+                    self._previous_details, self._details = self._details, details
+        except Exception as error:
+            with self._lock:
+                if self._current(key, generation):
+                    self._message = str(error)
+
+    def _sample_deep(self):
+        key, generation = self._selection()
+        if not key:
+            return
+        try:
+            sample = sample_analysis(key, deep=True)
+            with self._lock:
+                if self._current(key, generation):
+                    report = self._history.update_details(sample)
+                    if report is not None:
+                        self._report = report
+        except Exception as error:
+            with self._lock:
+                if self._current(key, generation):
+                    self._message = str(error)
+
+    def state(self):
+        with self._lock:
+            snapshot = self._snapshot
+            result = {'total': snapshot.total if snapshot else 0,
+                      'available': snapshot.available if snapshot else 0,
+                      'percent': snapshot.percent if snapshot else None,
+                      'process_count': len(self._rows),
+                      'updated': snapshot.timestamp if snapshot else None, 'selected': None}
+            if self._key:
+                row = next((row for row in self._rows if row.key == self._key), None)
+                details = _json(self._details) if self._details else None
+                if details is not None:
+                    details['memory'] = _json(summarize_memory(row.points)) if row else None
+                    details['cpu_percent'] = cpu_percentage(self._previous_details, self._details)
+                try:
+                    summary = self._summary()
+                except ValueError:
+                    summary = None
+                result['selected'] = {'key': list(self._key), 'name': self._name,
+                    'rss': row.rss if row else None, 'details': details,
+                    'report': _report_json(self._report) if self._report else None,
+                    'summary': summary, 'trace': self._trace_state(), 'message': self._message,
+                    'block_trace': self._block_trace.snapshot() if self._block_trace else None}
+                result['selected']['report_time_offset'] = time.time() - time.monotonic()
+            return _json(result)
+
+    def rows(self, offset=0, limit=100, query='', sort='rss', tree=False):
+        offset, limit = _page(offset, limit)
+        if type(tree) is not bool: raise ValueError('无效的进程树开关')
+        if sort not in ('rss', 'delta', 'name', 'pid', 'seconds'):
+            raise ValueError('无效的进程排序方式')
+        query = str(query).strip().casefold()
+        with self._lock:
+            rows = [row for row in self._rows if not query or query in row.name.casefold()
+                    or query in str(row.key[0])]
+            parents = dict(self._parents)
+        if sort == 'name':
+            rows.sort(key=lambda row: (row.name.casefold(), row.key))
+        elif sort == 'pid':
+            rows.sort(key=lambda row: row.key)
+        else:
+            field = 'observed_seconds' if sort == 'seconds' else sort
+            rows.sort(key=lambda row: (getattr(row, field) is not None, getattr(row, field) or 0), reverse=True)
+        depths = {}
+        if tree:
+            active = {row.key for row in rows}
+            children = {}
+            for row in rows:
+                parent = parents.get(row.key)
+                if parent not in active or parent == row.key or parent[1] > row.key[1]: parent = None
+                children.setdefault(parent, []).append(row)
+            ordered, visited = [], set()
+            def visit(row, depth):
+                if row.key in visited: return
+                visited.add(row.key)
+                depths[row.key] = depth
+                ordered.append(row)
+                for child in children.get(row.key, ()): visit(child, depth + 1)
+            for row in children.get(None, ()): visit(row, 0)
+            for row in rows:
+                if row.key not in visited: visit(row, 0)
+            rows = ordered
+        return _json({'total': len(rows), 'rows': [{'id': f'{row.key[0]}:{row.key[1]}',
+            'key': row.key, 'name': row.name, 'rss': row.rss, 'delta': row.delta,
+            'seconds': row.observed_seconds, 'depth': depths.get(row.key, 0),
+            'parent_key': parents.get(row.key)} for row in rows[offset:offset + limit]]})
+
+    def select(self, key):
+        key = _key(key)
+        with self._lock:
+            if self._closed.is_set():
+                raise ValueError('资源服务已关闭')
+            row = next((row for row in self._rows if row.key == key), None)
+            if row is None:
+                raise ValueError('进程不在已采样列表中，请刷新后重选')
+        try:
+            matching_process(key)
+        except psutil.NoSuchProcess as error:
+            raise ValueError('进程已退出，请重新选择') from error
+        except psutil.AccessDenied as error:
+            raise ValueError('没有权限查看该进程') from error
+        with self._lock:
+            if self._closed.is_set():
+                raise ValueError('资源服务已关闭')
+            if self._stopping and key != self._key:
+                raise ValueError('请等待当前进程结束请求返回后再切换')
+            if key != self._key:
+                if self._block_trace is not None:
+                    self._block_trace.close()
+                    self._block_trace = None
+                old_trace, self._trace = self._trace, None
+                self._trace_requested = False
+                self._trace_seen.clear()
+                if old_trace:
+                    old_trace.close()
+                self._generation += 1
+                self._key, self._name = key, row.name
+                self._details = self._previous_details = self._report = self._sample_at = None
+                self._history.reset()
+                self._message = ''
+        self._fast_wake.set()
+        self._deep_wake.set()
+        return {'key': list(key), 'name': row.name}
+
+    def stop(self, key, force=False, confirmed=False, descendants=False):
+        key = _key(key)
+        if confirmed is not True or type(force) is not bool or type(descendants) is not bool:
+            raise ValueError('结束进程需要明确确认')
+        if force and not getattr(system, 'CAN_FORCE_STOP', False):
+            raise ValueError('当前平台不支持强制结束')
+        with self._lock:
+            if self._closed.is_set() or key != self._key:
+                raise ValueError('只能结束当前选中的进程身份')
+            if self._stopping:
+                raise ValueError('正在等待结束请求结果')
+            generation = self._generation
+            self._stopping = True
+            self._message = '正在发送结束请求，尚未确认退出'
+        try:
+            options = {"force": True} if force else {}
+            if descendants:
+                options["descendants"] = True
+            result = system.stop_process(key, **options)
+            with self._lock:
+                if self._current(key, generation):
+                    self._message = result.message
+            return _json(result)
+        except Exception as error:
+            with self._lock:
+                if self._current(key, generation):
+                    self._message = str(error)
+            raise
+        finally:
+            with self._lock:
+                self._stopping = False
+
+    def _trace_state(self):
+        if self._trace is None:
+            return None
+        state = self._trace.snapshot()
+        result = _json({name: getattr(state, name) for name in
+                       ('key', 'active', 'status', 'dropped', 'unparsed', 'finished')})
+        result['events'] = _json(state.events[-200:])
+        return result
+
+    def set_trace_listener(self, callback):
+        self._trace_listener = callback
+
+    def _notify_trace(self):
+        with self._lock:
+            if self._trace is None or self._trace_listener is None: return
+            events = self._trace.snapshot().events
+            current = {(event.timestamp, event.tid, event.operation, event.path) for event in events}
+            pending = [event for event in events if
+                       (event.timestamp, event.tid, event.operation, event.path) not in self._trace_seen]
+            self._trace_seen = current
+            callback = self._trace_listener
+        for event in pending:
+            if (event.path and Path(event.path).is_absolute() and
+                    (event.operation in ('write', 'pwrite64', 'writev', 'pwritev', 'pwritev2') and
+                     event.bytes_count is not None and event.bytes_count > 0 or
+                     event.operation in ('unlink', 'unlinkat') and event.success is True)):
+                callback(event.path, source='ptrace' if system.NAME == 'Linux' else 'etw')
+
+    def trace(self, enabled=True):
+        if type(enabled) is not bool:
+            raise ValueError('无效的跟踪开关')
+        with self._lock:
+            if self._closed.is_set() or not self._key:
+                raise ValueError('请先选择进程')
+            if enabled:
+                if self._trace is None or not self._trace_requested or self._trace.snapshot().finished:
+                    matching_process(self._key)
+                    if self._trace is not None:
+                        self._trace.close()
+                    self._trace = system.FileTrace(self._key)
+                    self._trace_seen.clear()
+                    self._trace.start()
+                    self._trace_requested = True
+            elif self._trace is not None:
+                self._trace.close()
+                self._trace_requested = False
+            return self._trace_state()
+
+    def shutdown(self):
+        with self._lock:
+            self._closed.set()
+            self._generation += 1
+            if self._block_trace is not None:
+                self._block_trace.close()
+            if self._trace is not None:
+                self._trace.close()
+                self._trace = None
+        self._fast_wake.set()
+        self._deep_wake.set()
+        self._icon_wake.set()
+
+    def block_trace(self, key, enabled, path=None, whole_device=False, pid_devices=False, device_paths=None):
+        if system.NAME != 'Linux':
+            raise ValueError('块 I/O 追踪仅支持 Linux')
+        if type(enabled) is not bool:
+            raise ValueError('无效的追踪开关')
+        if path is not None and (not isinstance(path, str) or not Path(path).is_absolute() or '\x00' in path):
+            raise ValueError('请选择绝对路径的文件')
+        if type(whole_device) is not bool or (whole_device and not path):
+            raise ValueError('请选择目标设备上的文件')
+        if (type(pid_devices) is not bool or (pid_devices and path is not None)
+                or (device_paths is not None and (not pid_devices or not isinstance(device_paths, list)
+                    or any(not isinstance(item, str) or not Path(item).is_absolute() or '\x00' in item
+                           for item in device_paths)))):
+            raise ValueError('无效的进程块设备采集范围')
+        key = _key(key)
+        from ..platforms.linux.block_trace import BlockTrace
+        with self._lock:
+            if self._closed.is_set() or key != self._key:
+                raise ValueError('请重新选择要追踪的进程')
+            if enabled and (self._block_trace is None or not self._block_trace.active):
+                self._block_trace = BlockTrace(key, path, whole_device, pid_devices, device_paths or ())
+                self._block_trace.start()
+            elif not enabled and self._block_trace is not None:
+                self._block_trace.close()
+            return self._block_trace.snapshot() if self._block_trace else None
+
+    def block_trace_export(self, key, device):
+        if system.NAME != 'Linux':
+            raise ValueError('块 I/O 追踪仅支持 Linux')
+        key = _key(key)
+        from ..platforms.linux.block_trace import mqsim_text
+        with self._lock:
+            capture = self._block_trace
+            if key != self._key or capture is None or capture.active:
+                raise ValueError('请先完成当前进程的块 I/O 采集')
+            if capture.partial:
+                raise ValueError('采集不完整，无法导出')
+            rows = capture.rows
+            origin = rows[0][0] if capture.pid_devices and rows else None
+        return mqsim_text(rows, device, origin)

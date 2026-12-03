@@ -11,13 +11,13 @@ import { desktop } from './lib/tauri'
 import { usePreferences, useTasks, type BackgroundTask } from './lib/store'
 import { formatBytes } from './lib/format'
 import { usePythonStream } from './lib/usePythonStream'
-import { Dashboard } from './pages/Dashboard'
+import { MemoryPage } from './pages/Memory'
 import './react.css'
 
 const client = new QueryClient({defaultOptions:{queries:{retry:false, staleTime:1000, refetchOnWindowFocus:false}}})
 const groups = [
   {label:'监控', links:[
-    ['/memory','工作台',Cpu],
+    ['/memory','内存监测',Cpu],
   ]},
   {label:'清理', links:[
     ]},
@@ -109,7 +109,7 @@ function DesktopLayout() {
 function App() {
   return <Routes><Route element={<DesktopLayout/>}>
     <Route index element={<Navigate replace to="/memory"/>}/>
-    <Route path="memory" element={<Dashboard/>}/>
+    <Route path="memory" element={<MemoryPage/>}/>
     <Route path="*" element={<Navigate replace to="/memory"/>}/>
   </Route></Routes>
 }
