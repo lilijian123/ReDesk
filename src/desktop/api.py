@@ -136,6 +136,7 @@ class DesktopApi:
             'settings_clear_key': self._settings.clear_key,
             'ai_cancel': self._ai.cancel,
             'ai_request': self._ai.request_data,
+            'block_trace': self._processes.block_trace,
         }
         if action in routes:
             return routes[action](**data)
