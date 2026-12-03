@@ -1,0 +1,362 @@
+"""Persistent Linux block capture, with a separate unprivileged worker."""
+import json
+import os
+from pathlib import Path
+import re
+from select import poll, select
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+from threading import Thread
+import time
+from uuid import uuid4
+
+import psutil
+
+from ...core.processes import matching_process
+from .long_trace_records import NativeRecords, export_mqsim, ingest_export as _ingest_export
+
+
+_ACTIVE = ('starting', 'running', 'stopping')
+_METRICS = ('read_count', 'write_count', 'read_bytes', 'write_bytes')
+_DEFAULT_OPTIONS = {'stop_on_close': False, 'stop_on_target_exit': False,
+                    'min_free_bytes': 512 * 1024**2, 'buffer_kib': 512, 'buffer_count': 4}
+_START_TIMEOUT = 15
+
+
+def _write_state(path, state):
+    temp = path.with_suffix(f'.{os.getpid()}.tmp')
+    temp.write_text(json.dumps(state, ensure_ascii=False), encoding='utf-8')
+    temp.replace(path)
+
+
+def _read_state(path):
+    return json.loads(path.read_text(encoding='utf-8'))
+
+
+def _process_alive(identity):
+    try:
+        process = psutil.Process(identity[0])
+        return process.create_time() == identity[1] and process.status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+
+
+def _worker_alive(state):
+    identity = state.get('_worker')
+    return (_process_alive(identity) if identity else time.time() - state.get('_launched', 0) < _START_TIMEOUT)
+
+
+def _launch(mode, state_path):
+    if getattr(sys, 'frozen', False):
+        command = [sys.executable, '--long-trace-worker', mode, str(state_path)]
+        environment = {**os.environ, 'PYINSTALLER_RESET_ENVIRONMENT': '1'}
+    else:
+        command = [sys.executable, '-m', __name__, mode, str(state_path)]
+        environment = os.environ
+    # Capture inherits the controlling terminal for Ubuntu's tty-scoped sudo
+    # timestamp, but has a separate process group from the app and no stdio links.
+    descriptors = [(os.POSIX_SPAWN_OPEN, number, os.devnull, os.O_RDWR, 0)
+                   for number in (0, 1, 2)]
+    pid = os.posix_spawn(command[0], command, environment, file_actions=descriptors, setpgroup=0)
+    Thread(target=os.waitpid, args=(pid, 0), daemon=True).start()
+
+
+class LongTraceService:
+    def __init__(self, settings_dir=None):
+        config = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config'))
+        self.root = Path(settings_dir or config / 'redesk') / 'long-traces'
+
+    def _path(self, identifier):
+        if not isinstance(identifier, str) or not re.fullmatch(r'[0-9a-f]{32}', identifier):
+            raise ValueError('无效的采集会话 ID')
+        return self.root / f'{identifier}.json'
+
+    def state(self):
+        sessions = []
+        for path in self.root.glob('*.json'):
+            state = _read_state(path)
+            capture_active = state['status'] in _ACTIVE
+            export_active = state['export']['status'] == 'running'
+            if (capture_active or export_active) and not _worker_alive(state):
+                if capture_active:
+                    state.update(status='failed', ended_at=state.get('updated_at') or state['started_at'],
+                                 reason='worker_exit', error='采集进程意外退出，原始文件已保留')
+                if export_active:
+                    state['export'].update(status='failed', error='转换进程意外退出，可继续转换')
+            sessions.append({key: value for key, value in state.items() if not key.startswith('_')})
+        return {'sessions': sorted(sessions, key=lambda item: item['started_at'], reverse=True)}
+
+    def start(self, pid, created, devices, directory, options):
+        from fcntl import LOCK_EX, flock
+
+        if pid is not None:
+            matching_process((pid, created))
+        elif created is not None:
+            raise ValueError('未选择进程时不应提供创建时间')
+        if not isinstance(options, dict) or options.keys() - _DEFAULT_OPTIONS.keys():
+            raise ValueError('无效的采集参数')
+        options = {**_DEFAULT_OPTIONS, **options}
+        for name in ('stop_on_close', 'stop_on_target_exit'):
+            if type(options[name]) is not bool:
+                raise ValueError('无效的自动停止参数')
+        if pid is None and options['stop_on_target_exit']:
+            raise ValueError('按目标退出自动停止需要选择进程')
+        for name, low, high in (('min_free_bytes', 16 * 1024**2, 2**63 - 1),
+                                ('buffer_kib', 4, 4096), ('buffer_count', 2, 32)):
+            value = options[name]
+            if type(value) is not int or not low <= value <= high:
+                raise ValueError(f'无效的采集参数 {name}')
+        if not isinstance(devices, (list, tuple)) or not devices:
+            raise ValueError('请选择要采集的块设备')
+        device_numbers = {}
+        for node in devices:
+            if not isinstance(node, str) or not node.startswith('/dev/'):
+                raise ValueError('请选择 /dev 下的块设备')
+            path = Path(node).resolve(strict=True)
+            info = path.stat()
+            if path.parent != Path('/dev') or not stat.S_ISBLK(info.st_mode):
+                raise ValueError(f'{node} 不是受支持的块设备')
+            major, minor = os.major(info.st_rdev), os.minor(info.st_rdev)
+            device_numbers[str(path)] = major << 20 | minor
+        if not isinstance(directory, str) or not directory.strip():
+            raise ValueError('请选择原始采集文件的保存目录')
+        destination = Path(directory).expanduser().resolve(strict=True)
+        if not destination.is_dir():
+            raise ValueError('请选择原始采集文件的保存目录')
+        free = shutil.disk_usage(destination).free
+        if free <= options['min_free_bytes']:
+            raise ValueError('保存目录所在分区的空间低于停止阈值')
+        if not Path('/usr/sbin/blktrace').is_file():
+            raise ValueError('未找到 blktrace，请安装 Ubuntu 的 blktrace 软件包')
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with (self.root / 'start.lock').open('a') as lock:
+            flock(lock, LOCK_EX)
+            if any(item['status'] in _ACTIVE for item in self.state()['sessions']):
+                raise ValueError('已有长期采集正在运行')
+            identifier = uuid4().hex
+            directory = destination / f'redesk-trace-{identifier}'
+            directory.mkdir(mode=0o700)
+            state_path = self._path(identifier)
+            now = time.time()
+            state = {
+                'id': identifier, 'pid': pid, 'created': created, 'devices': list(device_numbers),
+                '_device_numbers': device_numbers, 'directory': str(directory),
+                'raw_path': str(directory / 'capture.blktrace'), 'options': options, 'status': 'starting',
+                'started_at': now, 'ended_at': None, 'reason': None, 'target_alive': pid is not None or None,
+                'bytes_written': 0, **dict.fromkeys(_METRICS, 0), 'dropped': None, 'free_bytes': free,
+                'device_stats': {node: dict.fromkeys(_METRICS, 0) for node in device_numbers},
+                'samples': [], 'error': None,
+                'export': {'status': 'idle', 'processed_bytes': 0, 'total_bytes': 0, 'rows': 0,
+                           'path': None, 'paths': [], 'error': None},
+                '_launched': now, '_owner': [os.getpid(), psutil.Process().create_time()],
+            }
+            _write_state(state_path, state)
+            try:
+                _launch('capture', state_path)
+            except OSError as error:
+                state.update(status='failed', ended_at=time.time(), reason='worker_exit', error=str(error))
+                _write_state(state_path, state)
+                raise
+        return self.state()
+
+    def stop(self, id):
+        path = self._path(id)
+        state = _read_state(path)
+        if state['status'] in _ACTIVE and _worker_alive(state):
+            path.with_suffix('.stop').write_text('manual', encoding='utf-8')
+        return self.state()
+
+    def convert(self, id):
+        from fcntl import LOCK_EX, flock
+
+        path = self._path(id)
+        with (self.root / 'start.lock').open('a') as lock:
+            flock(lock, LOCK_EX)
+            state = _read_state(path)
+            export = state['export']
+            if state['status'] != 'stopped' or state['dropped'] not in (0, None):
+                raise ValueError('采集完整停止且无已知丢失后才能转换')
+            if not state['bytes_written']:
+                raise ValueError('没有可转换的原始文件')
+            if export['status'] == 'done' or (export['status'] == 'running' and _worker_alive(state)):
+                return self.state()
+            export.update(status='running', error=None, total_bytes=state['bytes_written'])
+            state.pop('_worker', None)
+            state['_launched'] = time.time()
+            _write_state(path, state)
+            try:
+                _launch('export', path)
+            except OSError as error:
+                export.update(status='failed', error=str(error))
+                _write_state(path, state)
+                raise
+        return self.state()
+
+    def shutdown(self):
+        for session in self.state()['sessions']:
+            if session['status'] in _ACTIVE and session['options']['stop_on_close']:
+                path = self._path(session['id'])
+                if _read_state(path).get('_owner', [None])[0] == os.getpid():
+                    path.with_suffix('.stop').write_text('app_close', encoding='utf-8')
+
+
+def _collector_command(state):
+    options = state['options']
+    command = ['/usr/sbin/blktrace', '-a', 'issue', '-o', '-',
+               '-b', str(options['buffer_kib']), '-n', str(options['buffer_count'])]
+    for device in state['devices']:
+        command.extend(('-d', device))
+    if os.geteuid() != 0:
+        command[:0] = ['/usr/bin/sudo', '-n', '--']
+    return command
+
+
+def _capture(path, state):
+    directory = Path(state['directory'])
+    decoder = NativeRecords(pid=state['pid'])
+    target = poll()
+    descriptor = None
+    if state['pid'] is not None:
+        if not hasattr(os, 'pidfd_open'):
+            raise ValueError('按 PID 采集需要内核支持 pidfd')
+        matching_process((state['pid'], state['created']))
+        descriptor = os.pidfd_open(state['pid'])
+        target.register(descriptor)
+    device_stats = {number: state['device_stats'][node] for node, number in state['_device_numbers'].items()}
+    stop_path = path.with_suffix('.stop')
+    log_path = directory / 'collector.log'
+    started = time.monotonic()
+    next_report = started
+    stopping = None
+    try:
+        if descriptor is not None:
+            matching_process((state['pid'], state['created']))
+        with Path(state['raw_path']).open('xb') as output, log_path.open('w+b') as errors:
+            with subprocess.Popen(_collector_command(state), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=errors, env={**os.environ, 'LC_ALL': 'C'}) as child:
+                try:
+                    while True:
+                        now = time.monotonic()
+                        if state['target_alive']:
+                            watermark = time.monotonic_ns()
+                            if target.poll(0):
+                                state['target_alive'] = False
+                            else:
+                                decoder.cutoff = watermark
+                        if now >= next_report:
+                            state['free_bytes'] = shutil.disk_usage(directory).free
+                            if state['status'] == 'starting' and now > started + .5 and child.poll() is None:
+                                state['status'] = 'running'
+                            if len(state['samples']) == 180:
+                                state['samples'].pop(0)
+                            state['samples'].append({'elapsed_seconds': now - started,
+                                                     **{name: state[name] for name in _METRICS}})
+                            output.flush()
+                            state.update(updated_at=time.time(), _cutoff=decoder.cutoff)
+                            _write_state(path, state)
+                            next_report = now + 1
+                        if stopping is None:
+                            if state['free_bytes'] <= state['options']['min_free_bytes']:
+                                state['reason'] = 'low_disk'
+                            elif state['target_alive'] is False and state['options']['stop_on_target_exit']:
+                                state['reason'] = 'target_exit'
+                            elif stop_path.is_file():
+                                state['reason'] = stop_path.read_text(encoding='utf-8') or 'manual'
+                            elif state['options']['stop_on_close'] and state.get('_owner') and not _process_alive(state['_owner']):
+                                state['reason'] = 'app_close'
+                            if state['reason']:
+                                child.send_signal(signal.SIGINT)
+                                stopping = now
+                                state['status'] = 'stopping'
+                                _write_state(path, state)
+                        elif now - stopping > 8:
+                            child.terminate()
+                            raise ValueError('采集进程未能在停止后及时退出')
+                        if not select([child.stdout], [], [], .1)[0]:
+                            continue
+                        chunk = os.read(child.stdout.fileno(), 256 * 1024)
+                        if not chunk:
+                            break
+                        output.write(chunk)
+                        state['bytes_written'] += len(chunk)
+                        for _, _, number, _, size, read in decoder.feed(chunk):
+                            stats = device_stats.get(number)
+                            if stats is not None:
+                                count, size_key = ('read_count', 'read_bytes') if read else ('write_count', 'write_bytes')
+                                stats[count] += 1
+                                stats[size_key] += size
+                                state[count] += 1
+                                state[size_key] += size
+                finally:
+                    if child.poll() is None:
+                        child.send_signal(signal.SIGINT)
+                        child.stdout.close()
+                        try:
+                            child.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            child.kill()
+                result = child.wait()
+            output.flush()
+            os.fsync(output.fileno())
+            errors.seek(max(0, errors.seek(0, os.SEEK_END) - 65536))
+            log = errors.read().decode('utf-8', 'replace')
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+    state.update(_cutoff=decoder.cutoff, dropped=sum(map(int, re.findall(r'(\d+) .*dropped events', log))))
+    if (result and not (state['reason'] and result in (-signal.SIGINT, 128 + signal.SIGINT))) or decoder.pending or re.search(r'(?:BLKTRACESETUP|BLKTRACESTART|\b(?:read|write|poll) failed)', log):
+        raise ValueError(log.strip()[-900:] or '采集未能完整停止')
+    if state['reason'] is None:
+        raise ValueError(log.strip()[-900:] or '采集进程提前退出')
+    state.update(status='stopped', ended_at=time.time())
+
+
+def _export(path, state):
+    previous = 0.0
+
+    def progress(offset, rows):
+        nonlocal previous
+        now = time.monotonic()
+        state['export'].update(processed_bytes=offset, rows=rows)
+        if now - previous > 1:
+            _write_state(path, state)
+            previous = now
+
+    directory = Path(state['directory'])
+    rows, paths = export_mqsim(directory, state['_device_numbers'], progress,
+                              state.get('pid'), state.get('_cutoff', 0))
+    total = (directory / 'capture.blktrace').stat().st_size
+    state['export'].update(status='done', processed_bytes=total, total_bytes=total, rows=rows,
+                           path=paths[0], paths=paths, error=None)
+    _write_state(path, state)
+    (directory / 'export.sqlite').unlink(missing_ok=True)
+
+
+def run_worker(mode, state_path):
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    if mode not in ('capture', 'export') or os.geteuid() == 0:
+        raise ValueError('无效的普通用户工作进程')
+    path = Path(state_path)
+    state = _read_state(path)
+    state['_worker'] = [os.getpid(), psutil.Process().create_time()]
+    _write_state(path, state)
+    try:
+        if mode == 'capture':
+            _capture(path, state)
+        else:
+            _export(path, state)
+    except (OSError, ValueError, psutil.Error, subprocess.SubprocessError) as error:
+        if mode == 'capture':
+            state.update(status='failed', ended_at=time.time(), reason=state['reason'] or 'collector_exit',
+                         error=str(error)[:1000])
+        else:
+            state['export'].update(status='failed', error=str(error)[:1000])
+    finally:
+        _write_state(path, state)
+
+
+if __name__ == '__main__':
+    run_worker(*sys.argv[1:])

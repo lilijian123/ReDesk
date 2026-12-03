@@ -15,12 +15,13 @@ import { MemoryPage } from './pages/Memory'
 import { FilesPage } from './pages/Files'
 import { AppsPage } from './pages/Apps'
 import { SettingsPage } from './pages/Settings'
+import { CapturePage } from './pages/Capture'
 import './react.css'
 
 const client = new QueryClient({defaultOptions:{queries:{retry:false, staleTime:1000, refetchOnWindowFocus:false}}})
 const groups = [
   {label:'监控', links:[
-    ['/memory','内存监测',Cpu],
+    ['/monitor/io','进程 I/O 采集',Activity], ['/memory','内存监测',Cpu],
   ]},
   {label:'清理', links:[
     ['/files','文件清理',FolderSearch], ['/files/python','环境清理',Boxes],
@@ -116,6 +117,7 @@ function DesktopLayout() {
 function App() {
   return <Routes><Route element={<DesktopLayout/>}>
     <Route index element={<Navigate replace to="/memory"/>}/>
+    <Route path="monitor"><Route path="io" element={<CapturePage/>}/></Route>
     <Route path="memory" element={<MemoryPage/>}/>
     <Route path="files/:tool?" element={<FilesPage/>}/>
     <Route path="apps" element={<AppsPage/>}/>

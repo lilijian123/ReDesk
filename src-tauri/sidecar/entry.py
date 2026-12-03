@@ -104,6 +104,7 @@ if __name__ == '__main__':
     parser.add_argument('--host-pid', type=int)
     parser.add_argument('--demo-workload', type=Path)
     parser.add_argument('--scan-worker', nargs=3)
+    parser.add_argument('--long-trace-worker', nargs=2)
     parser.add_argument('--duration', type=float, default=120)
     args = parser.parse_args()
     if getattr(sys, 'frozen', False):
@@ -111,7 +112,10 @@ if __name__ == '__main__':
             os.environ['LD_LIBRARY_PATH'] = os.environ['LD_LIBRARY_PATH_ORIG']
         else:
             os.environ.pop('LD_LIBRARY_PATH', None)
-    if args.scan_worker:
+    if args.long_trace_worker:
+        from src.platforms.linux.long_trace import run_worker
+        run_worker(*args.long_trace_worker)
+    elif args.scan_worker:
         from src.core.system_scan import run_worker
         root, target, minimum = args.scan_worker
         run_worker(root, target, int(minimum))
