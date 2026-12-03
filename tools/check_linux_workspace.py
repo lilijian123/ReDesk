@@ -1,0 +1,111 @@
+"""Linux checks for protected scans and the freedesktop Trash workflow."""
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import time
+from unittest import TestCase, main, skipUnless
+from unittest.mock import patch
+
+from src.core.batch import scan_batch
+from src.core.cleanup import classify_cleanup
+from src.core.files import prepare_cleanup, scan_directory
+from src.desktop.directory_governance import DirectoryService
+from src.desktop.files import FileService
+from src.platforms.linux.block_trace import mqsim_text, parse_blktrace
+
+
+@skipUnless(sys.platform == 'linux', 'Linux integration')
+class LinuxWorkspaceTests(TestCase):
+    def test_parallel_records_and_model_migration_class(self):
+        with TemporaryDirectory() as base:
+            root = Path(base)
+            for relative in ('one/model.safetensors', 'two/ordinary'):
+                path = root / relative
+                path.parent.mkdir()
+                path.write_bytes(b'data')
+            snapshot = scan_directory(root, workers=3)
+            self.assertEqual(len(snapshot.files), 2)
+            item = classify_cleanup(snapshot).by_file['one/model.safetensors']
+            self.assertEqual((item.category, item.risk), ('ai', 'high'))
+            self.assertIn('外部存储', item.reason)
+
+    def test_system_scan_is_read_only_and_virtual_paths_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, '虚拟文件系统'):
+            scan_directory('/proc')
+        root = Path('/usr/share/dpkg')
+        snapshot = scan_batch([root]).snapshots[0]
+        self.assertTrue(snapshot.files)
+        record = next(iter(snapshot.files.values()))
+        with self.assertRaisesRegex(ValueError, '受保护'):
+            prepare_cleanup(root, [record])
+
+    def test_group_preview_honors_keep_strategy(self):
+        with TemporaryDirectory() as base:
+            root = Path(base)
+            older, newer = root / 'first', root / 'second'
+            for path, stamp in ((older, 1_700_000_000), (newer, 1_700_000_100)):
+                path.write_bytes(b'duplicate')
+                os.utime(path, (stamp, stamp))
+            service = FileService()
+            try:
+                service.scan([str(root)])
+                deadline = time.monotonic() + 5
+                while service.state()['busy'] and time.monotonic() < deadline:
+                    time.sleep(.01)
+                self.assertFalse(service.state()['busy'])
+                service.duplicates(minimum=1)
+                deadline = time.monotonic() + 5
+                while service.state()['duplicates']['busy'] and time.monotonic() < deadline:
+                    time.sleep(.01)
+                group, = service.groups(tool='duplicates')
+                self.assertEqual(group['keep_suggestions']['newest'], str(newer))
+                plan = service.preview({'groups': [group['id']], 'keep': 'newest'}, tool='duplicates')
+                self.assertEqual(plan['files'][0]['path'], str(older))
+            finally:
+                service.shutdown()
+
+    def test_block_issue_filter_and_shared_device_clock(self):
+        rows, lost = parse_blktrace([
+            'ROW 1.000000010 20 8, 16 D R 10 8',
+            'ROW 1.000000011 20 8, 16 Q R 10 8',
+            'ROW 1.000000012 30 8, 16 D R 10 8',
+            'ROW 1.000000013 21 8, 32 D FW 90 4',
+            'Skips: 0 forward (0 - 0.0%)',
+        ], {20, 21})
+        self.assertFalse(lost)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(mqsim_text(rows, '8:16', rows[0][0]), '0 0 10 8 1\n')
+        self.assertEqual(mqsim_text(rows, '8:32', rows[0][0]), '3 0 90 4 0\n')
+        self.assertTrue(parse_blktrace(['Skips: 1 forward (0 - 0%)'])[1])
+
+    def test_freedesktop_metadata_restore_and_no_overwrite(self):
+        with TemporaryDirectory() as base:
+            root = Path(base)
+            with patch.dict(os.environ, {'XDG_DATA_HOME': str(root / 'data')}):
+                service = DirectoryService(state_dir=root / 'state')
+                try:
+                    monitored = root / 'monitored'
+                    monitored.mkdir()
+                    source = monitored / 'file with spaces'
+                    source.write_bytes(b'payload')
+                    service.add(str(monitored), 1024)
+                    plan = service.preview([str(source)])
+                    service.recycle(plan['token'], confirmed=True)
+                    item = service.state()['vault'][0]
+                    info = root / 'data' / 'Trash' / 'info' / (item['id'] + '.trashinfo')
+                    self.assertIn('file%20with%20spaces', info.read_text())
+                    self.assertEqual(Path(item['vault_path']).parent.parent, info.parent.parent)
+                    source.write_bytes(b'conflict')
+                    with self.assertRaises(ValueError):
+                        service.restore(item['id'], confirmed=True)
+                    source.unlink()
+                    service.restore(item['id'], confirmed=True)
+                    self.assertEqual(source.read_bytes(), b'payload')
+                    self.assertFalse(info.exists())
+                finally:
+                    service.shutdown()
+
+
+if __name__ == '__main__':
+    main()
