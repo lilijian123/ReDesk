@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import type { ColumnDef, OnChangeFn, SortingState } from '@tanstack/react-table'
 import { useNavigate, useParams } from 'react-router'
 import { Archive, CheckCircle2, ChevronRight, Info, TriangleAlert, Trash2 } from 'lucide-react'
+import { AiPanel } from '../components/AiPanel'
 import { Confirm, ErrorNotice, Pagination, Panel, useDesktop, useOperation } from '../components/ui'
 import type { Calls, FileAi, FileRow, Preview, Workspace } from '../lib/contracts'
 import { formatBytes } from '../lib/format'
@@ -34,6 +35,7 @@ function FileWorkspace({workspace, aiOnly = false}: {workspace:Workspace; aiOnly
   const [reportOpen,setReportOpen] = useState(false)
   const [message,setMessage] = useState('')
   const [relative,setRelative] = useState('')
+  const [ai,setAi] = useState<FileAi|null>(null)
   const [keepRule,setKeepRule] = useState<'oldest'|'newest'|'shallowest'>('shallowest')
   const category = aiOnly ? 'ai' : ''
   const params = {workspace,tool:workspace,scope}
@@ -52,7 +54,7 @@ function FileWorkspace({workspace, aiOnly = false}: {workspace:Workspace; aiOnly
   const reports = useQuery({queryKey:['reports',workspace,current.generation,current.duplicates.job],
     enabled:reportOpen,queryFn:()=>desktop('reports',{workspace})})
 
-  function resetResults() {setChosen({});setPage(0)}
+  function resetResults() {setChosen({});setPage(0);setAi(null)}
   function changeFilters() {setGroup('');resetResults()}
   function openPreview(ids:Calls['cleanup_preview'][0]['ids']) {
     return run(async()=>setPreview(await desktop('cleanup_preview',{workspace,tool:workspace,ids})))
@@ -82,6 +84,8 @@ function FileWorkspace({workspace, aiOnly = false}: {workspace:Workspace; aiOnly
     {accessorKey:'bytes',header:'大小',cell:({row:{original}})=>formatBytes(original.bytes)},
     {accessorKey:'group',header:'类型',cell:({row:{original}})=><span className="scan-ellipsis" title={original.reason}>{groups.data?.find((item)=>item.id===original.group)?.name ?? '—'}</span>},
     {accessorKey:'risk',header:'风险',cell:({row:{original}})=><span className={'scan-tag scan-'+original.risk} title={original.reason}>{risks[original.risk] ?? original.risk}</span>},
+    {id:'actions',header:'操作',cell:({row:{original}})=><button className="scan-icon" aria-label={'AI 解读 '+original.name}
+      type="button" title="AI 解读" onClick={()=>setAi({...params,id:original.id})}><Info size={15}/></button>},
   ]
   const candidates = groups.data ?? []
   const summaryGroups = activeGroup ? [activeGroup] : candidates
@@ -178,6 +182,7 @@ function FileWorkspace({workspace, aiOnly = false}: {workspace:Workspace; aiOnly
             <button disabled={busy||!enabled||activeGroup.risk==='high'} onClick={()=>void openPreview({
               ...filters,groups:[group],scope,keep:workspace==='duplicates'?keepRule:undefined
             })}>预览分组回收</button>
+            <button onClick={()=>setAi({...params,group})}>解读分组</button>
           </>}
         </aside>
       </div>
@@ -187,6 +192,7 @@ function FileWorkspace({workspace, aiOnly = false}: {workspace:Workspace; aiOnly
         <button onClick={()=>navigate('/files/vault')}>应用回收站</button>
       </ResultMetrics>
     </>}
+    {ai && <><button disabled={busy} onClick={()=>void run(async()=>{if(state.ai.busy) await desktop('ai_cancel');setAi(null)})}>关闭解读</button><AiPanel key={'id' in ai?ai.id:ai.group} file={ai}/></>}
     {reportOpen && <Panel title="最近 20 次回收报告">
       <ErrorNotice error={reports.error}/>
       {!reports.data?.length && <p className="muted">暂无报告</p>}

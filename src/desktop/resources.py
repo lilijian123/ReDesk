@@ -8,6 +8,7 @@ import time
 
 import psutil
 
+from ..core.ai import summarize_report
 from ..core.memory import MemoryHistory, sample_memory
 from ..core.process_analysis import AnalysisHistory, sample_analysis
 from ..core.processes import (cpu_percentage, matching_process, sample_process_details,
@@ -308,6 +309,16 @@ class ProcessService:
         self._fast_wake.set()
         self._deep_wake.set()
         return {'key': list(key), 'name': row.name}
+
+    def _summary(self):
+        if (self._closed.is_set() or self._report is None or self._sample_at is None
+                or not 0 <= time.monotonic() - self._sample_at <= 15):
+            raise ValueError('尚无15秒内的有效进程样本，请等待采样后重试')
+        return _json(summarize_report(self._report, system.NAME, self._name))
+
+    def summary(self):
+        with self._lock:
+            return self._summary()
 
     def stop(self, key, force=False, confirmed=False, descendants=False):
         key = _key(key)

@@ -2,6 +2,7 @@ import { lazy, Suspense, useState, type FormEvent } from 'react'
 import { queryOptions, useQueries, useQuery } from '@tanstack/react-query'
 import { Cpu } from 'lucide-react'
 import { Confirm, DataFields, ErrorNotice, Pagination, Panel, useDesktop, useOperation, VirtualRows } from '../components/ui'
+import { AiPanel } from '../components/AiPanel'
 import { desktop } from '../lib/tauri'
 import { formatBytes } from '../lib/format'
 import type { Calls, Key, Selected } from '../lib/contracts'
@@ -98,7 +99,7 @@ function ProcessDetails({process}: {process:Selected}) {
         <p className="muted">{trace?.status}</p>
         <Suspense fallback={<p>加载跟踪…</p>}><TraceTerminal events={trace?.events??[]}/></Suspense>
       </Panel>
-      <Limits process={process}/>
+      <Limits process={process}/><AiPanel/>
     </details>
   </>
 }

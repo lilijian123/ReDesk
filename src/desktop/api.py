@@ -10,6 +10,9 @@ from .python_environments import PythonEnvironmentService
 from .directory_governance import DirectoryService
 from .dependencies import DependencyService
 from .resources import AppService
+from ..demo.workload import create_demo_directory, launch_demo
+from .ai import AiService
+from .settings import DesktopSettings
 from ..platforms import system
 
 
@@ -26,6 +29,9 @@ class DesktopApi:
         self._processes.set_trace_listener(self._directories.notify)
         self._apps = AppService()
         self._dependencies = DependencyService(self._directories.preview, recycle_residue=self._directories.recycle_residue)
+        self._settings = DesktopSettings(settings_dir)
+        self._ai = AiService()
+        self._demo_process, self._demo_root = None, None
 
     def call(self, action, payload=None):
         try:
@@ -36,11 +42,14 @@ class DesktopApi:
             return {'ok': True, 'data': self._dispatch(action, payload or {})}
         except (ValueError, OSError, TypeError, KeyError, RuntimeError, psutil.Error) as error:
             message = str(error) or '操作未完成'
+            key, _ = self._settings.credentials()
+            if key:
+                message = message.replace(key, '[已隐藏]')
             return {'ok': False, 'error': message[:1500]}
 
     def _dispatch(self, action, data):
         if action == 'bootstrap':
-            return {**{'theme':'light','model':'','models':[],'has_key':False,'settings_error':''}, 'platform': 'Linux', 'home': str(Path.home()), 'app_sources': list(system.APP_SOURCES)}
+            return {**self._settings.public(), 'platform': 'Linux', 'home': str(Path.home()), 'app_sources': list(system.APP_SOURCES)}
         if action == 'state':
             workspaces = {tool: service.state() for tool, service in self._file_workspaces.items()}
             return {
@@ -52,9 +61,16 @@ class DesktopApi:
                 'directories': self._directories.state(),
                 'python_environments': self._python_environments.state(),
                 'long_trace': {'sessions':[]},
-                'ai': {'busy':False},
-                'demo': {'running':False,'path':''},
+                'ai': self._ai.state(),
+                'demo': {'running': bool(self._demo_process and self._demo_process.poll() is None), 'path':str(self._demo_root) if self._demo_root else ''},
             }
+        if action == 'process_select':
+            with self._lock:
+                previous = self._processes.state().get('selected')
+                selected = self._processes.select(**data)
+                if not previous or list(previous['key']) != list(selected['key']):
+                    self._ai.reset_process()
+                return selected
         file_routes = {'scan': 'scan', 'scan_cancel': 'cancel', 'file_groups': 'groups', 'file_rows': 'rows',
                        'duplicates': 'duplicates', 'duplicates_cancel': 'cancel_duplicates', 'matrix': 'matrix',
                        'cleanup_preview': 'preview', 'cleanup_execute': 'execute', 'reports': 'reports'}
@@ -71,10 +87,25 @@ class DesktopApi:
                     raise ValueError('只能管控当前选中的进程身份')
                 operation = self._control.apply if action == 'process_limit_apply' else self._control.clear
                 return operation(**data)
+        if action == 'ai':
+            with self._lock:
+                mode = data.get('mode', 'analyze')
+                if mode == 'cleanup':
+                    file = dict(data.get('file', {}))
+                    workspace = file.pop('workspace', 'cleanup')
+                    if workspace not in self._file_workspaces:
+                        raise ValueError('未知的文件工具')
+                    summary = self._file_workspaces[workspace].summary(**file)
+                    target = summary.get('name', '清理项')
+                else:
+                    summary = self._processes.summary()
+                    target = f'{summary["process"]["name"]} · PID {summary["process"]["pid"]}'
+                key, model = self._settings.credentials()
+                return self._ai.ask(summary, mode, key, model, target)
+        if action == 'demo': return self._demo(bool(data.get('enabled', True)))
         routes = {
             'process_rows': self._processes.rows,
             'process_icons': self._processes.icons,
-            'process_select': self._processes.select,
             'process_stop': self._processes.stop,
             'process_trace': self._processes.trace,
             'python_env_start': self._python_environments.start,
@@ -101,6 +132,10 @@ class DesktopApi:
             'portable_preview': self._dependencies.portable_preview,
             'apps_scan': self._apps.scan,
             'app_rows': self._apps.rows,
+            'settings_save': self._settings.save,
+            'settings_clear_key': self._settings.clear_key,
+            'ai_cancel': self._ai.cancel,
+            'ai_request': self._ai.request_data,
         }
         if action in routes:
             return routes[action](**data)
@@ -110,6 +145,17 @@ class DesktopApi:
         if confirmation != '删除':
             raise ValueError('请输入「删除」以确认')
         return self._directories.purge(ids, confirmed=confirmed)
+
+    def _demo(self, enabled):
+        with self._lock:
+            if self._demo_process and self._demo_process.poll() is None:
+                self._demo_process.terminate()
+            self._demo_process = None
+            if enabled:
+                self._demo_root = create_demo_directory()
+                self._demo_process = launch_demo(self._demo_root)
+                self._files.scan([str(self._demo_root)], 'folder')
+            return {'running': enabled, 'path': str(self._demo_root) if self._demo_root else ''}
 
     def _shutdown(self):
         if self._closed:
@@ -123,3 +169,7 @@ class DesktopApi:
         self._directories.shutdown()
         self._apps.shutdown()
         self._dependencies.shutdown()
+        self._ai.shutdown()
+        self._settings.shutdown()
+        if self._demo_process and self._demo_process.poll() is None:
+            self._demo_process.terminate()

@@ -8,6 +8,7 @@ import secrets
 import threading
 import time
 
+from ..core.ai import summarize_cleanup
 from ..core.analysis import DirectoryEntry
 from ..core.batch import ScanBatch, analyze_batch, build_matrix, record_key, scan_batch
 from ..core.batch_cleanup import execute_batch_cleanup, prepare_batch_cleanup
@@ -600,6 +601,30 @@ class FileService:
         with self._lock:
             # 返回独立容器，调用方无法改写服务端审计记录。
             return [{**report, 'results': [dict(item) for item in report['results']]} for report in self._reports]
+
+    def summary(self, tool='cleanup', group='', id='', scope=''):
+        with self._lock:
+            tool = self._tool(tool)
+            record = None
+            if id:
+                record = self._records.get(id)
+                if record is None or id not in self._record_groups[tool] or not self._in_scope(record, self._scope(scope)):
+                    raise ValueError('文件记录已失效，请刷新')
+                original = self._record_groups[tool][id]
+                if group and original.key != group:
+                    raise ValueError('文件不属于指定分组')
+                _, risk, reason, readonly = self._metadata(tool, record)
+                classified = self._analysis.cleanup.by_file.get(id)
+                target = replace(original, risk=risk, reason=reason,
+                                 category=classified.category if readonly and classified else original.category)
+            else:
+                records = self._selection(tool, group, scope, '', 0)
+                if not group or group not in self._group_index[tool]:
+                    raise ValueError('请选择具体文件或分组')
+                target = replace(self._group_index[tool][group], records=records)
+                readonly = any(record_key(item) in self._readonly for item in records)
+            return summarize_cleanup(target, record, platform=system.NAME,
+                                     complete=bool(self._batch and self._batch.complete), read_only=readonly)
 
     def shutdown(self):
         with self._lock:

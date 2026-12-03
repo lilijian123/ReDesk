@@ -8,11 +8,14 @@ from pathlib import Path
 import sys
 import threading
 
+from src.core import ai
+from src.demo.workload import run_workload
 from src.desktop.api import DesktopApi
 
 
 def serve(settings_dir, host_pid=None):
     settings_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    ai.SECRET_ROOT = settings_dir
     protected = (host_pid, os.getppid()) if getattr(sys, "frozen", False) else (host_pid,)
     output = sys.stdout
     write_lock = threading.Lock()
@@ -99,6 +102,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--settings-dir', type=Path)
     parser.add_argument('--host-pid', type=int)
+    parser.add_argument('--demo-workload', type=Path)
     parser.add_argument('--scan-worker', nargs=3)
     parser.add_argument('--duration', type=float, default=120)
     args = parser.parse_args()
@@ -111,9 +115,12 @@ if __name__ == '__main__':
         from src.core.system_scan import run_worker
         root, target, minimum = args.scan_worker
         run_worker(root, target, int(minimum))
+    elif args.demo_workload:
+        # The workload is a separate instance of the same bundled program.
+        run_workload(args.demo_workload, args.duration)
     elif args.settings_dir:
         if hasattr(os, 'geteuid') and os.geteuid() == 0:
             parser.error('请以普通用户启动 ReDesk')
         serve(args.settings_dir, args.host_pid)
     else:
-        parser.error('expected --settings-dir')
+        parser.error('expected --settings-dir or --demo-workload')
