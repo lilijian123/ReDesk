@@ -4,9 +4,11 @@
   "version": "0.1.0",
   "identifier": "io.redesk.desktop",
   "build": {
-    "beforeDevCommand": "node --experimental-strip-types ../src-tauri/sidecar/build.ts && npm run react:dev",
-    "beforeBuildCommand": "node --experimental-strip-types ../src-tauri/sidecar/build.ts && npm run react:build",
-    "devUrl": "http://127.0.0.1:1420",
+    "beforeDevCommand": {
+      "script": "npm run build:desktop",
+      "wait": true
+    },
+    "beforeBuildCommand": "npm run build:desktop",
     "frontendDist": "../frontend/dist-tauri"
   },
   "app": {

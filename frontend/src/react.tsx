@@ -1,7 +1,6 @@
 import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { HashRouter, Navigate, NavLink, Outlet, Route, Routes, useLocation } from 'react-router'
-import { isTauri } from '@tauri-apps/api/core'
 import { WindowControls } from './components/WindowControls'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { Activity, Archive, Boxes, ChevronDown, Cpu, FolderSearch, HardDrive, Layers2, PackageOpen, PanelLeftClose, PanelLeftOpen, Settings, ShieldCheck, Sparkles, Trash2 } from 'lucide-react'
@@ -40,7 +39,7 @@ function StatusBar({bytes, captureAuthorized}: {bytes:number; captureAuthorized:
   const restore = useOperation()
   const current = groups.map((group)=>group.links.find(([path])=>path===pathname)).find(Boolean)
   return <header className="status-bar">
-    <span className="current-page">{current?.[1] ?? 'ReDesk'}{!isTauri() && <small className="mock-state">浏览器 Mock</small>}</span>
+    <span className="current-page">{current?.[1] ?? 'ReDesk'}</span>
     <div className="status-items">
       <span className="status-item" title="桌面以普通用户运行，块采集和卸载按需授权"><ShieldCheck size={16}/>{captureAuthorized?'采集已授权':'按需授权'}</span>
       <NavLink to="/files/vault" className="status-item"><Archive size={16}/>应用回收站 <strong>{formatBytes(bytes)}</strong></NavLink>
@@ -97,8 +96,8 @@ function DesktopLayout() {
   },[stream.data,setTasks])
   const vaultBytes = stream.data?.directories.vault.reduce((total,item)=>item.status==='vaulted'?total+item.bytes:total,0) ?? 0
   const captureAuthorized = stream.data?.long_trace.sessions.some((session)=>session.status==='running') ?? false
-  return <div className="shell" data-theme={theme} data-collapsed={collapsed} data-desktop={isTauri()}>
-    {isTauri() && <WindowControls/>}
+  return <div className="shell" data-theme={theme} data-collapsed={collapsed}>
+    <WindowControls/>
     <aside className="sidebar">
       <div className="brand">
         <span className="mark" aria-hidden><Activity size={21}/></span>

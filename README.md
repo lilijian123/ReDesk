@@ -115,7 +115,6 @@ python3 -m venv .venv-linux
 npm ci --prefix frontend
 
 REDESK_PYTHON="$PWD/.venv-linux/bin/python" \
-TAURI_FRONTEND_PATH="$PWD/frontend" \
   ./frontend/node_modules/.bin/tauri build --bundles deb
 ls -1 src-tauri/target/release/bundle/deb/*.deb
 ```
@@ -132,7 +131,7 @@ sudo apt install ./src-tauri/target/release/bundle/deb/ReDesk_0.1.0_amd64.deb
 redesk
 ```
 
-应用也可从系统菜单搜索 **ReDesk** 打开。看到「内存监测」页面和真实进程列表后，可进入「文件清理」，选择一个自己创建的测试目录并执行扫描。桌面安装版使用内置页面和本地 IPC，启动时不需要 Vite 或 `1420` 端口。请用普通用户启动。
+应用也可从系统菜单搜索 **ReDesk** 打开。看到「内存监测」页面和真实进程列表后，可进入「文件清理」，选择一个自己创建的测试目录并执行扫描。请用普通用户启动。
 
 若 WSLg 环境中窗口白屏，可从 Ubuntu 终端用 X11 兼容方式启动。
 
@@ -155,7 +154,7 @@ sudo apt install -y linux-tools-generic
 
 ### 原生桌面开发模式
 
-安装依赖后，在仓库根目录以普通用户运行 `./run.sh`。脚本会打包 Python Sidecar、启动 Vite，并打开 Tauri 桌面窗口。Vite 的 `127.0.0.1:1420` 用于开发窗口加载页面和热更新。若提示找不到 `cargo`，在同一终端执行 `source "$HOME/.cargo/env"` 后重试。使用代理时，将 `127.0.0.1` 和 `localhost` 加入本地代理例外。
+安装依赖后，在仓库根目录以普通用户运行 `./run.sh`。脚本先构建前端静态资源，再打包 Python Sidecar，最后打开 Tauri 桌面窗口。源码启动和安装版都从 Tauri 内置资源加载页面，并通过本地 IPC 访问 Sidecar。修改源码后关闭窗口，再运行 `./run.sh`。若提示找不到 `cargo`，在同一终端执行 `source "$HOME/.cargo/env"` 后重试。
 
 ## 功能模块
 
@@ -200,14 +199,13 @@ MQSim 导出的五列依次是相对时间（纳秒）、设备号（固定为 `
 ```bash
 npm --prefix frontend run react:check
 npm --prefix frontend run test:unit
-npm --prefix frontend run react:build
 
 .venv-linux/bin/python -m unittest \
   tools.check_linux_workspace tools.check_python_environments tools.check_process_limit_rules
 .venv-linux/bin/python -m tools.check_long_trace
 
 REDESK_PYTHON="$PWD/.venv-linux/bin/python" \
-  node --experimental-strip-types src-tauri/sidecar/build.ts
+  npm --prefix frontend run build:desktop
 cargo check --locked --manifest-path src-tauri/Cargo.toml
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 

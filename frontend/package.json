@@ -4,11 +4,10 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "react:dev": "vite --config vite.react.config.ts",
+    "build:desktop": "npm run react:build && node --experimental-strip-types ../src-tauri/sidecar/build.ts",
     "react:build": "vite build --config vite.react.config.ts",
     "react:check": "tsc -p tsconfig.react.json",
-    "test:unit": "vitest run tests/ipc.test.ts",
-    "test:e2e": "playwright test"
+    "test:unit": "vitest run tests/ipc.test.ts"
   },
   "dependencies": {
     "@radix-ui/react-slot": "^1.5.0",
@@ -31,7 +30,6 @@
     "zustand": "^5.1.0"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.2",
     "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/cli": "^2.13.0",
     "@types/node": "^22.20.7",

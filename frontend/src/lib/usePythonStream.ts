@@ -1,5 +1,4 @@
 import { useEffect } from 'react'
-import { isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { desktop } from './tauri'
@@ -9,10 +8,9 @@ export function usePythonStream() {
   const client = useQueryClient()
   const query = useQuery({
     queryKey: ['desktop-state'], queryFn: () => desktop('state'),
-    refetchInterval: isTauri() ? 5000 : 1000,
+    refetchInterval: 5000,
   })
   useEffect(() => {
-    if (!isTauri()) return
     let active = true
     const unsubscribe = listen<DesktopState>('python-state', ({payload}) => {
       if (active) client.setQueryData(['desktop-state'], payload)

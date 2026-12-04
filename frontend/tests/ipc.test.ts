@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 import { invoke } from '@tauri-apps/api/core'
-import { desktop, exportFio, unwrap } from '../src/lib/tauri'
+import { open } from '@tauri-apps/plugin-dialog'
+import { desktop, exportFio, exportTrace, pickFolder, pickTraceFile, unwrap } from '../src/lib/tauri'
 import { usePreferences } from '../src/lib/store'
 import { formatAiReply, formatBytes } from '../src/lib/format'
 
-vi.mock('@tauri-apps/api/core', () => ({invoke:vi.fn(),isTauri:()=>true}))
+vi.mock('@tauri-apps/api/core', () => ({invoke:vi.fn()}))
+vi.mock('@tauri-apps/plugin-dialog', () => ({open:vi.fn()}))
 
 describe('React desktop', () => {
   it('normalizes the IPC reply', () => {
@@ -40,5 +42,20 @@ describe('React desktop', () => {
     vi.mocked(invoke).mockResolvedValueOnce(null)
     await expect(exportFio(args.id,args.device,args.directory)).resolves.toBeNull()
     expect(invoke).toHaveBeenLastCalledWith('export_fio',args)
+  })
+
+  it('passes native file picker results through unchanged', async () => {
+    vi.mocked(open).mockResolvedValueOnce(null).mockResolvedValueOnce('/tmp/capture.log')
+    await expect(pickFolder()).resolves.toBeNull()
+    expect(open).toHaveBeenLastCalledWith({directory:true,multiple:false})
+    await expect(pickTraceFile()).resolves.toBe('/tmp/capture.log')
+    expect(open).toHaveBeenLastCalledWith({directory:false,multiple:false})
+  })
+
+  it('preserves the path and row count from native MQSim export', async () => {
+    const reply = {path:'/tmp/capture.trace',count:3}
+    vi.mocked(invoke).mockResolvedValueOnce(reply)
+    await expect(exportTrace([7,12],'/dev/sda')).resolves.toEqual(reply)
+    expect(invoke).toHaveBeenLastCalledWith('export_trace',{key:[7,12],device:'/dev/sda'})
   })
 })
