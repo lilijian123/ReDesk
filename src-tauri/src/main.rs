@@ -1,3 +1,6 @@
+#[cfg(target_os = "linux")]
+mod native;
+
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -18,6 +21,7 @@ use tauri_plugin_shell::{
 use tokio::sync::oneshot;
 
 type Pending = HashMap<u64, oneshot::Sender<Value>>;
+const STATE_EVENT: &str = "python-state";
 
 #[derive(Default)]
 struct Sidecar {
@@ -62,6 +66,10 @@ async fn desktop_call(
     if state.closing.load(Ordering::Relaxed) {
         return Err("应用正在关闭".into());
     }
+    #[cfg(target_os = "linux")]
+    if let Some(handler) = native::route(&action) {
+        return native::invoke(handler, payload).await;
+    }
     if action != "deps_uninstall" {
         return state.request(&action, payload).await;
     }
@@ -71,6 +79,10 @@ async fn desktop_call(
     let reply = state.request(&action, payload).await;
     state.uninstalling.store(false, Ordering::Relaxed);
     reply
+}
+
+fn emit_python_state(app: &tauri::AppHandle, state: Value) -> tauri::Result<()> {
+    app.emit_to("main", STATE_EVENT, state)
 }
 
 fn export_contents(reply: &Value) -> Result<&str, String> {
@@ -177,7 +189,7 @@ fn main() {
                 .spawn()?;
             *bridge.child.lock().unwrap() = Some(child);
 
-            let window = app.handle().clone();
+            let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 while let Some(event) = events.recv().await {
                     match event {
@@ -185,8 +197,8 @@ fn main() {
                             let Ok(mut message) = serde_json::from_slice::<Value>(&line) else {
                                 continue;
                             };
-                            if message["event"] == "python-state" {
-                                let _ = window.emit_to("main", "python-state", message["payload"].take());
+                            if message["event"] == STATE_EVENT {
+                                let _ = emit_python_state(&app_handle, message["payload"].take());
                                 continue;
                             }
                             let Some(id) = message["id"].as_u64() else {
