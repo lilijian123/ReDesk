@@ -6,6 +6,7 @@ import urllib.error
 import urllib.request
 
 from ..core.ai import API_URL, build_request, parse_response, validate_key
+from .process_control import normalize_limits
 
 
 def plain_answer(text):
@@ -13,6 +14,38 @@ def plain_answer(text):
     text = re.sub(r'^\s*[-*+]\s+', '', text, flags=re.MULTILINE)
     text = re.sub(r'\*\*([^*]+)\*\*|`([^`]+)`', lambda match: match[1] or match[2], text)
     return text.strip()
+
+
+def structured_answer(text, subject=None, allow_cleanup=False):
+    candidate = re.sub(r'^\s*```(?:json)?\s*|\s*```\s*$', '', text, flags=re.IGNORECASE)
+    try:
+        reply = json.loads(candidate)
+    except ValueError:
+        return plain_answer(text), []
+    if not isinstance(reply, dict) or not isinstance(reply.get('text'), str):
+        return plain_answer(text), []
+    actions = []
+    choices = reply.get('actions')
+    for action in choices[:3] if isinstance(choices, list) else ():
+        if not isinstance(action, dict):
+            continue
+        kind = action.get('kind')
+        if (kind in ('limit', 'save_rule') and subject is not None and
+                type(action.get('pid')) is int and action['pid'] == subject[0]):
+            limits = action.get('limits')
+            if not isinstance(limits, dict) or limits.keys() - {
+                    'cpu_cores', 'cpu_weight', 'memory_high', 'memory_max', 'device', 'read_bps', 'write_bps'}:
+                continue
+            try:
+                normalized = normalize_limits(**limits)
+            except ValueError:
+                continue
+            actions.append(dict(kind=kind, key=list(subject), limits={key: normalized[key] for key in limits}))
+        elif kind == 'cleanup' and allow_cleanup:
+            path = action.get('path')
+            if isinstance(path, str) and 0 < len(path.strip()) <= 1024:
+                actions.append(dict(kind=kind, path=path.strip()))
+    return plain_answer(reply['text']), actions
 
 
 class AiService:
@@ -31,7 +64,7 @@ class AiService:
                 raise ValueError('该次请求已失效，请查看当前分析请求')
             return json.loads(self._payload)
 
-    def ask(self, summary, mode, key, model, target):
+    def ask(self, summary, mode, key, model, target, subject=None):
         if not key: raise ValueError('请先在设置中保存 DeepSeek API Key。')
         key = validate_key(key)
         payload = build_request(summary, mode, model)
@@ -42,15 +75,17 @@ class AiService:
             generation = self._generation
             self._payload = json.dumps(payload, ensure_ascii=False, allow_nan=False)
             self._state = {'busy': True, 'text': '', 'error': '', 'target': str(target), 'mode': mode, 'request': generation}
-        threading.Thread(target=self._run, args=(generation, payload, key), daemon=True).start()
+        allow_cleanup = mode == 'cleanup' and not summary['read_only'] and summary['scan_complete']
+        threading.Thread(target=self._run, args=(generation, payload, key, subject, allow_cleanup), daemon=True).start()
         return self.state()
 
-    def _finish(self, generation, text='', error=''):
+    def _finish(self, generation, text='', error='', subject=None, allow_cleanup=False):
+        text, actions = structured_answer(text, subject, allow_cleanup)
         with self._lock:
             if not self._closed and generation == self._generation:
-                self._state.update(busy=False, text=plain_answer(text), error=error)
+                self._state.update(busy=False, text=text, error=error, actions=actions)
 
-    def _run(self, generation, payload, key):
+    def _run(self, generation, payload, key, subject, allow_cleanup):
         response = None
         try:
             request = urllib.request.Request(API_URL, json.dumps(payload, ensure_ascii=False, allow_nan=False).encode('utf-8'),
@@ -71,7 +106,7 @@ class AiService:
                 if not chunk: break
                 data.extend(chunk)
                 if len(data) > 1024*1024: raise ValueError('DeepSeek 回答过大，请重试。')
-            self._finish(generation, parse_response(data, response.status))
+            self._finish(generation, parse_response(data, response.status), subject=subject, allow_cleanup=allow_cleanup)
         except urllib.error.HTTPError as error:
             try:
                 try: parse_response(b'', error.code)

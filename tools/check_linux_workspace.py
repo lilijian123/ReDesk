@@ -10,6 +10,7 @@ from unittest.mock import patch
 from src.core.batch import scan_batch
 from src.core.cleanup import classify_cleanup
 from src.core.files import prepare_cleanup, scan_directory
+from src.desktop.ai import structured_answer
 from src.desktop.dependencies import ResiduePreview
 from src.desktop.directory_governance import DirectoryService
 from src.desktop.files import FileService
@@ -30,6 +31,34 @@ class LinuxWorkspaceTests(TestCase):
         self.assertEqual([item['confidence'] for item in public['items']], ['high', 'medium', 'low'])
         self.assertEqual([item['confidence'] for item in public['review_only']], ['medium', 'low'])
         self.assertEqual(len(preview.entries), 3)
+
+    def test_ai_suggestions_are_bound_to_the_analyzed_target(self):
+        text, actions = structured_answer(
+            '{"text":"建议限制内存","actions":[{"kind":"limit","pid":7,"limits":{"memory_high":1024}},'
+            '{"kind":"limit","pid":8,"limits":{"memory_high":1024}},{"kind":"exec","command":"unused"}]}',
+            (7, 1.0))
+        self.assertEqual(text, '建议限制内存')
+        self.assertEqual([(item['kind'], item['key']) for item in actions], [('limit', [7, 1.0])])
+        self.assertEqual(actions[0]['limits']['memory_high'], 1024)
+        self.assertEqual(structured_answer('普通诊断文本'), ('普通诊断文本', []))
+
+    def test_quota_ranks_distinct_recent_write_paths_by_process_identity(self):
+        with TemporaryDirectory() as base:
+            folder = Path(base) / 'watched'
+            folder.mkdir()
+            directories = DirectoryService(Path(base) / 'state')
+            self.addCleanup(directories.shutdown)
+            directories.add(str(folder), 1024)
+            for pid, name, paths in ((8, 'small', ['a', 'a']), (7, 'large', ['a', 'b'])):
+                for path in paths:
+                    directories.notify(str(folder / path), source='ptrace',
+                                       writer=((pid, 1.0), name, 100.0))
+            directories.notify(str(folder / 'deleted'), source='ptrace')
+            writers = directories.state()['roots'][0]['top_writers']
+            self.assertEqual([(writer['key'][0], writer['path_count']) for writer in writers], [(7, 2), (8, 1)])
+            self.assertEqual(writers[0]['last_write_at'], 100.0)
+            with patch('src.desktop.directory_governance._WRITER_WINDOW', 0):
+                self.assertEqual(directories.state()['roots'][0]['top_writers'], [])
 
     def test_parallel_records_and_model_migration_class(self):
         with TemporaryDirectory() as base:

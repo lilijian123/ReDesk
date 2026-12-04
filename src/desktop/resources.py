@@ -235,15 +235,16 @@ class ProcessService:
                 result['selected']['report_time_offset'] = time.time() - time.monotonic()
             return _json(result)
 
-    def rows(self, offset=0, limit=100, query='', sort='rss', tree=False):
+    def rows(self, offset=0, limit=100, query='', sort='rss', tree=False, key=None):
         offset, limit = _page(offset, limit)
         if type(tree) is not bool: raise ValueError('无效的进程树开关')
         if sort not in ('rss', 'delta', 'name', 'pid', 'seconds'):
             raise ValueError('无效的进程排序方式')
         query = str(query).strip().casefold()
+        identity = _key(key) if key is not None else None
         with self._lock:
-            rows = [row for row in self._rows if not query or query in row.name.casefold()
-                    or query in str(row.key[0])]
+            rows = [row for row in self._rows if (row.key == identity if identity is not None
+                    else not query or query in row.name.casefold() or query in str(row.key[0]))]
             parents = dict(self._parents)
         if sort == 'name':
             rows.sort(key=lambda row: (row.name.casefold(), row.key))
@@ -321,7 +322,7 @@ class ProcessService:
 
     def summary(self):
         with self._lock:
-            return self._summary()
+            return self._summary(), self._report.key
 
     def stop(self, key, force=False, confirmed=False, descendants=False):
         key = _key(key)
@@ -370,18 +371,22 @@ class ProcessService:
     def _notify_trace(self):
         with self._lock:
             if self._trace is None or self._trace_listener is None: return
-            events = self._trace.snapshot().events
+            trace = self._trace.snapshot()
+            events = trace.events
+            key, name = trace.key, self._name
             current = {(event.timestamp, event.tid, event.operation, event.path) for event in events}
             pending = [event for event in events if
                        (event.timestamp, event.tid, event.operation, event.path) not in self._trace_seen]
             self._trace_seen = current
             callback = self._trace_listener
         for event in pending:
-            if (event.path and Path(event.path).is_absolute() and
-                    (event.operation in ('write', 'pwrite64', 'writev', 'pwritev', 'pwritev2') and
-                     event.bytes_count is not None and event.bytes_count > 0 or
-                     event.operation in ('unlink', 'unlinkat') and event.success is True)):
-                callback(event.path, source='ptrace' if system.NAME == 'Linux' else 'etw')
+            if not event.path or not Path(event.path).is_absolute():
+                continue
+            write = (event.operation in ('write', 'pwrite64', 'writev', 'pwritev', 'pwritev2')
+                     and event.bytes_count is not None and event.bytes_count > 0 and event.success is not False)
+            if write or (event.operation in ('unlink', 'unlinkat') and event.success is True):
+                callback(event.path, source='ptrace' if system.NAME == 'Linux' else 'etw',
+                         writer=(key, name, event.timestamp) if write else None)
 
     def trace(self, enabled=True):
         if type(enabled) is not bool:

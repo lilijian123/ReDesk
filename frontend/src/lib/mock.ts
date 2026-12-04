@@ -154,8 +154,10 @@ export function createMock(): Transport {
       }
       case 'reports': return reports[workspace] ?? []
       case 'process_icons': return {icons:{},pending:false}
-      case 'process_rows': return pagination([{id:'demo',key,depth:0,name:'redesk-demo',rss:33554432}])
+      case 'process_rows': return pagination(!data.key || String(data.key)===String(key)
+        ? [{id:'demo',key,depth:0,name:'redesk-demo',rss:33554432}] : [])
       case 'process_select':
+        if (String(data.key)!==String(key)) throw new Error('进程已退出，请重新选择')
         state.memory.selected = {key,name:'redesk-demo',rss:33554432,trace:{active:false,events:[]},
           report:{metrics:{rss:33554432,uss:24000000,cpu_percent:1.8,read_bps:120400,write_bps:45000},
             curves:{rss:[[0,32000000],[1,33554432]],cpu_percent:[[0,1],[1,1.8]],read_bps:[[0,20000],[1,120400]],write_bps:[[0,10000],[1,45000]]},
@@ -242,7 +244,8 @@ export function createMock(): Transport {
       }
       case 'directory_add': {
         const root: Root={id:'root-'+ ++serial,path:String(data.path),generation:1,bytes:sample.bytes,
-          limit_bytes:Number(data.limit_bytes),over_bytes:0,status:'递归 inotify · 浏览器模拟'}
+          limit_bytes:Number(data.limit_bytes),over_bytes:0,status:'递归 inotify · 浏览器模拟',
+          top_writers:[{key,name:'redesk-demo',path_count:1,last_write_at:Date.now()/1000}]}
         state.directories.roots.push(root)
         return root
       }
@@ -275,7 +278,14 @@ export function createMock(): Transport {
         return boot
       }
       case 'settings_clear_key': boot.has_key = false; return boot
-      case 'ai': state.ai = {busy:false,request:++serial,target:'浏览器演示',text:'这是基于演示元数据的本地模拟结果。'}; return state.ai
+      case 'cleanup_directory_check':
+        if (!['/home/demo','/home/demo/Downloads'].includes(String(data.path))) throw new Error('建议的目录不存在，请重新选择')
+        return data.path
+      case 'ai':
+        state.ai = {busy:false,request:++serial,target:'浏览器演示',text:'这是基于演示元数据的本地模拟结果。',
+          actions:data.mode==='cleanup' ? [{kind:'cleanup',path:'/home/demo/Downloads'}] :
+            [{kind:'limit',key,limits:{memory_high:128*1024**2}},{kind:'save_rule',key,limits:{memory_high:128*1024**2}}]}
+        return state.ai
       case 'ai_request': return {messages:[{role:'user',content:'演示摘要'}]}
       case 'ai_cancel': state.ai.busy = false; return state.ai
       case 'demo': state.demo = {running:Boolean(data.enabled),path:'/tmp/redesk-demo'}; return state.demo

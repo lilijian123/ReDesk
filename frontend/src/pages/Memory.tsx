@@ -1,11 +1,12 @@
 import { lazy, Suspense, useState, useEffect, useRef, type FormEvent } from 'react'
 import { queryOptions, useQueries, useQuery } from '@tanstack/react-query'
 import { Cpu } from 'lucide-react'
+import { useLocation, useSearchParams } from 'react-router'
 import { Confirm, DataFields, ErrorNotice, Pagination, Panel, useDesktop, useOperation, VirtualRows } from '../components/ui'
 import { AiPanel } from '../components/AiPanel'
 import { desktop } from '../lib/tauri'
 import { formatBytes } from '../lib/format'
-import type { Key, Selected } from '../lib/contracts'
+import type { AiAction, Key, Selected } from '../lib/contracts'
 import { BlockTrace } from './BlockTrace'
 import type { LimitRule, LimitRuleDraft, ProcessLimits } from '../lib/tauri'
 
@@ -112,7 +113,9 @@ function RuleDrawer({close}: {close:()=>void}) {
   </dialog>
 }
 
-function Limits({process}: {process:Selected}) {
+type SuggestedLimit = Exclude<AiAction, {kind:'cleanup'}>
+
+function Limits({process,recommendation}: {process:Selected; recommendation?:SuggestedLimit}) {
   const {boot,state:{control}} = useDesktop()
   const linux = boot.platform==='Linux'
   const {run,busy,error} = useOperation()
@@ -124,7 +127,7 @@ function Limits({process}: {process:Selected}) {
   const match = managed?.active ? managed.rule : null
   function preview(event:FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    setPersist(false)
+    setPersist(recommendation?.kind==='save_rule')
     setPlan(readLimits(new FormData(event.currentTarget)))
   }
   return <Panel title="cgroup v2 限额">
@@ -133,7 +136,7 @@ function Limits({process}: {process:Selected}) {
     {match ? <p role="status">命中规则：{match.name}（{dimensions[match.dimension]}）</p>
       : managed?.active && <p role="status">当前进程使用临时限额</p>}
     <form className="row" onSubmit={preview}>
-      <LimitFields caps={caps} linux={linux}/>
+      <LimitFields caps={caps} linux={linux} limits={recommendation?.limits}/>
       <button disabled={busy||!(caps.cpu||caps.memory||caps.io)}>预览限额</button>
       <button type="button" disabled={busy||!managed?.active} onClick={()=>setPlan('clear')}>清除限额</button>
     </form>
@@ -166,7 +169,7 @@ function Limits({process}: {process:Selected}) {
   </Panel>
 }
 
-function ProcessDetails({process}: {process:Selected}) {
+function ProcessDetails({process,recommendation}: {process:Selected; recommendation?:SuggestedLimit}) {
   const {run,busy,error} = useOperation()
   const [stop,setStop] = useState(false)
   const [message,setMessage] = useState('')
@@ -200,14 +203,14 @@ function ProcessDetails({process}: {process:Selected}) {
       {tab==='内存构成' && <dl className="stack">{Object.entries(metrics).filter(([name])=>['rss','uss','pss','anonymous','file_pss','shared_pss','swap'].includes(name)).map(([name,label])=><div key={name} className="row"><dt>{label}</dt><dd>{metricValue(name,report?.metrics[name])}</dd></div>)}</dl>}
       {tab==='打开文件' && <DataFields label={tab} rows={report?.open_files??[]}/>}
     </Panel>
-    <details className="panel process-advanced">
+    <details className="panel process-advanced" open={recommendation ? true : undefined}>
       <summary>高级工具</summary>
       <Panel title="文件调用跟踪">
         <button disabled={busy} onClick={()=>void run(async()=>{await desktop('process_trace',{enabled:!trace?.active})})}>{trace?.active?'停止跟踪':'开始跟踪'}</button>
         <p className="muted">{trace?.status}</p>
         <Suspense fallback={<p>加载跟踪…</p>}><TraceTerminal events={trace?.events??[]}/></Suspense>
       </Panel>
-      <Limits process={process}/><BlockTrace process={process}/><AiPanel/>
+      <Limits process={process} recommendation={recommendation}/><BlockTrace process={process}/><AiPanel/>
     </details>
   </>
 }
@@ -220,9 +223,23 @@ export function MemoryPage() {
   const [query,setQuery] = useState('')
   const [sort,setSort] = useState('rss')
   const [tree,setTree] = useState(true)
-  const processes = useQuery({queryKey:['processes',page,query,sort,tree],refetchInterval:1000,
-    queryFn:()=>desktop('process_rows',{offset:page*100,limit:100,query,sort,tree})})
-  const selected = memory.selected
+  const [params] = useSearchParams()
+  const location = useLocation()
+  const recommendation = location.state?.recommendation as SuggestedLimit | undefined
+  const focus = useRef('')
+  const [focused,setFocused] = useState<Key>()
+  const pid = Number(params.get('pid')), created = Number(params.get('created'))
+  useEffect(()=>{
+    if (!Number.isSafeInteger(pid) || pid<=0 || !Number.isFinite(created) || created<=0) return
+    if (focus.current===location.key) return
+    focus.current = location.key
+    const key:Key = [pid,created]
+    setFocused(key);setQuery(String(pid));setPage(0)
+    void run(async()=>{await desktop('process_select',{key})})
+  },[pid,created,location.key,run])
+  const processes = useQuery({queryKey:['processes',page,query,sort,tree,focused],refetchInterval:1000,
+    queryFn:()=>desktop('process_rows',{offset:page*100,limit:100,query,sort,tree,key:focused})})
+  const selected = focused && memory.selected?.key.join(':')!==focused.join(':') ? null : memory.selected
   const rows = processes.data?.rows ?? []
   const batches: Key[][] = []
   for (let index=0; index<rows.length; index+=32) batches.push(rows.slice(index,index+32).map((row)=>row.key))
@@ -236,7 +253,7 @@ export function MemoryPage() {
     {boot.platform==='Linux' && <button onClick={()=>setRulesOpen(true)}>管理限额规则</button>}
     {rulesOpen && <RuleDrawer close={()=>setRulesOpen(false)}/>}
     <div className="columns"><Panel title="进程">
-      <div className="row"><input value={query} onChange={(event)=>{setQuery(event.target.value);setPage(0)}} placeholder="搜索进程或 PID" aria-label="搜索进程或 PID"/>
+      <div className="row"><input value={query} onChange={(event)=>{setQuery(event.target.value);setFocused(undefined);setPage(0)}} placeholder="搜索进程或 PID" aria-label="搜索进程或 PID"/>
         <select value={sort} onChange={(event)=>{setSort(event.target.value);setPage(0)}} aria-label="进程排序"><option value="rss">RSS</option><option value="pid">PID</option><option value="name">名称</option></select>
         <label><input type="checkbox" checked={tree} onChange={(event)=>{setTree(event.target.checked);setPage(0)}}/> 进程树</label></div>
       <ErrorNotice error={error||processes.error}/>
@@ -253,6 +270,6 @@ export function MemoryPage() {
           <span>{row.key[0]}</span><span>{formatBytes(row.rss)}</span>
         </button>}/>
       <Pagination result={processes.data} page={page} change={setPage}/>
-    </Panel><div>{selected ? <ProcessDetails key={selected.key.join(':')} process={selected}/> : <Panel title="资源明细"><p className="muted">选择一个进程查看资源明细。</p></Panel>}</div></div>
+    </Panel><div>{selected ? <ProcessDetails key={location.key+selected.key.join(':')} process={selected} recommendation={recommendation?.key.join(':')===selected.key.join(':')?recommendation:undefined}/> : <Panel title="资源明细"><p className="muted">选择一个进程查看资源明细。</p></Panel>}</div></div>
   </>
 }

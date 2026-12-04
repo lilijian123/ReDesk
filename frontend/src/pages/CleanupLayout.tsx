@@ -3,8 +3,8 @@ import { FolderOpen, Play, Square } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { formatBytes } from '../lib/format'
 
-export function ScanSettings({roots, included, home, busy, running, stopping, toggle, add, start, stop, children}: {
-  roots: string[]; included: string[]; home: string; busy: boolean; running: boolean; stopping?: boolean
+export function ScanSettings({roots, included, home, busy, running, stopping, scanEnabled = included.length>0, toggle, add, start, stop, children}: {
+  roots: string[]; included: string[]; home: string; busy: boolean; running: boolean; stopping?: boolean; scanEnabled?: boolean
   toggle: (path: string) => void; add: () => void; start: () => void; stop: () => void; children?: ReactNode
 }) {
   return <section className="scan-card scan-settings">
@@ -21,7 +21,7 @@ export function ScanSettings({roots, included, home, busy, running, stopping, to
       <div className="scan-settings-actions">
         {children}
         {running ? <button onClick={stop} disabled={busy || stopping}><Square size={14}/>{stopping ? '正在停止…' : '取消扫描'}</button>
-          : <button className="primary" onClick={start} disabled={busy || !included.length}><Play size={14}/>开始扫描</button>}
+          : <button className="primary" onClick={start} disabled={busy || !scanEnabled}><Play size={14}/>开始扫描</button>}
       </div>
     </div>
   </section>

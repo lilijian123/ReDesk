@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { Confirm, ErrorNotice, Pagination, Panel, useDesktop, useOperation, VirtualRows } from '../components/ui'
 import type { VaultItem, VaultPreview } from '../lib/contracts'
@@ -49,6 +50,16 @@ export function DirectoryPanel({mode}: {mode:'quota'|'vault'}) {
           setRootId(value.id);setDraft('');setPage(0);setPaths([])
         })}>添加监测</button>
       </div>
+      {directories.roots.map((item)=><div key={item.id} className="row quota-writers">
+        <strong>{item.path}</strong>
+        {item.over_bytes>0 && <span className="warning">超限 {formatBytes(item.over_bytes)}</span>}
+        <span className="muted">活跃写入进程 Top 3（近 60 秒）</span>
+        {item.top_writers.length ? item.top_writers.map((writer)=><Link key={writer.key.join(':')}
+          to={'/memory?pid='+writer.key[0]+'&created='+writer.key[1]}
+          title={'最后写入 '+new Date(writer.last_write_at*1000).toLocaleString()}>
+          {writer.name} · PID {writer.key[0]} · {writer.path_count} 条路径
+        </Link>) : <span className="muted">暂无已追踪写入</span>}
+      </div>)}
       {root && <>
         <div className="row">
           <select aria-label="监测目录" value={root.id} onChange={(event)=>{setRootId(event.target.value);setPage(0);setPaths([])}}>

@@ -15,6 +15,8 @@ from ..core.linux_trash import move_trash_item, trash_destination, trash_info_pa
 from ..platforms import system
 
 _RESIDUE = object()  # Only the package service can supply this provenance.
+_WRITER_WINDOW = 60
+_WRITER_PATH_LIMIT = 256
 
 def _inside(path, root):
     return path == root or root in path.parents
@@ -33,6 +35,7 @@ class DirectoryService:
         self._stop = threading.Event()
         self._roots, self._vault, self._snapshots, self._watchers = {}, {}, {}, {}
         self._pending, self._previews, self._errors = {}, {}, []
+        self._writes = {}
         self._generation = 0
         self._writable = True
         self._message = '监测阈值不会阻止写入；超限仅提示。'
@@ -115,7 +118,8 @@ class DirectoryService:
 
     def state(self):
         with self._lock:
-            return dict(roots=[{**item, 'errors': list(item['errors'])} for item in self._roots.values()],
+            return dict(roots=[{**item, 'errors': list(item['errors']), 'top_writers': self._top_writers(id)}
+                               for id, item in self._roots.items()],
                         vault=[{key: value for key, value in item.items() if key != 'manifest'}
                                for item in reversed(list(self._vault.values()))],
                         busy=any(item['busy'] for item in self._roots.values()), generation=self._generation,
@@ -152,6 +156,7 @@ class DirectoryService:
             self._roots.pop(id)
             self._pending.pop(id, None)
             self._snapshots.pop(id, None)
+            self._writes.pop(id, None)
             self._previews.clear()
             watcher = self._watchers.pop(id, None)
             self._save()
@@ -159,13 +164,35 @@ class DirectoryService:
             watcher.close()
         return self.state()
 
-    def notify(self, path, source='trace'):
+    def _top_writers(self, id):
+        writes = self._writes.get(id, {})
+        cutoff = time.monotonic() - _WRITER_WINDOW
+        grouped = {}
+        for entry, (seen, name, stamp) in list(writes.items()):
+            if seen <= cutoff:
+                del writes[entry]
+                continue
+            key, _ = entry
+            writer = grouped.setdefault(key, dict(key=list(key), name=name, path_count=0, last_write_at=stamp))
+            writer['path_count'] += 1
+            writer['last_write_at'] = max(writer['last_write_at'], stamp)
+        return sorted(grouped.values(), key=lambda item: (-item['path_count'], -item['last_write_at'], item['key']))[:3]
+
+    def notify(self, path, source='trace', *, writer=None):
         target = Path(os.path.abspath(path)) if path else None
         with self._lock:
             for id, item in self._roots.items():
                 if target is None or _inside(target, Path(item['path'])):
                     self._pending.setdefault(id, time.monotonic() + .25)
                     item['source'] = str(source)
+                    if target is not None and writer is not None:
+                        key, name, stamp = writer
+                        writes = self._writes.setdefault(id, {})
+                        entry = (key, target)
+                        writes.pop(entry, None)
+                        writes[entry] = (time.monotonic(), name, stamp)
+                        if len(writes) > _WRITER_PATH_LIMIT:
+                            del writes[next(iter(writes))]
 
     def _run(self):
         while not self._stop.wait(.1):

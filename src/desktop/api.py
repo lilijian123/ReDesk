@@ -6,6 +6,7 @@ import threading
 
 import psutil
 
+from ..core.files import validate_cleanup_path
 from ..platforms import system
 from ..demo.workload import create_demo_directory, launch_demo
 from .ai import AiService
@@ -105,6 +106,7 @@ class DesktopApi:
             'app_rows': self._apps.rows, 'settings_save': self._settings.save,
             'settings_clear_key': self._settings.clear_key, 'ai_cancel': self._ai.cancel,
             'ai_request': self._ai.request_data,
+            'cleanup_directory_check': self._cleanup_directory_check,
             'process_limit_rules': self._settings.process_limit_rules,
             'process_limit_rule_save': self._settings.save_process_limit_rule,
             'process_limit_rule_delete': self._settings.delete_process_limit_rule,
@@ -144,6 +146,7 @@ class DesktopApi:
         if action == 'ai':
             with self._lock:
                 mode = data.get('mode', 'analyze')
+                subject = None
                 if mode == 'cleanup':
                     file = dict(data.get('file', {}))
                     workspace = file.pop('workspace', 'cleanup')
@@ -152,12 +155,21 @@ class DesktopApi:
                     summary = self._file_workspaces[workspace].summary(**file)
                     target = summary.get('name', '清理项')
                 else:
-                    summary = self._processes.summary()
+                    summary, identity = self._processes.summary()
+                    if system.NAME == 'Linux':
+                        subject = identity
                     target = f'{summary["process"]["name"]} · PID {summary["process"]["pid"]}'
                 key, model = self._settings.credentials()
-                return self._ai.ask(summary, mode, key, model, target)
+                return self._ai.ask(summary, mode, key, model, target, subject)
         if action == 'demo': return self._demo(bool(data.get('enabled', True)))
         raise ValueError('不支持的操作')
+
+    @staticmethod
+    def _cleanup_directory_check(path):
+        directory = Path(path).expanduser()
+        if not directory.is_absolute() or not directory.is_dir():
+            raise ValueError('建议的目录不存在，请重新选择')
+        return str(validate_cleanup_path(directory))
 
     def _vault_purge(self, ids, confirmed, confirmation=''):
         if confirmation != '删除':

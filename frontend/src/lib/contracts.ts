@@ -28,6 +28,7 @@ export type ProcessLimits = {
   cpu_cores?: number | null; cpu_weight?: number | null; memory_high?: number | null; memory_max?: number | null;
   memory_bytes?: number | null; hard_memory?: boolean; device?: string | null; read_bps?: number | null; write_bps?: number | null;
 }
+export type AiAction = {kind:'limit'|'save_rule'; key:Key; limits:ProcessLimits} | {kind:'cleanup'; path:string}
 export type LimitRuleMatch = {
   id: string; name: string; dimension: 'exe' | 'name' | 'cmdline'; updated_at: number;
 }
@@ -45,7 +46,8 @@ export type Group = {id: string; name: string; count: number; bytes: number; ris
 export type Preview = {token: string; count: number; bytes: number; medium: boolean; files: {path: string; bytes: number}[]; notes: {name: string; risk: string; reason: string}[]}
 export type Receipt = {timestamp: number; success: number; skipped: number; failed: number; message: string; bytes: number; results: {path: string; state: string; message: string}[]}
 export type VaultItem = {id: string; original: string; bytes: number; status: string; source: string}
-export type Root = {id: string; path: string; generation: number; status: string; bytes: number | null; limit_bytes: number; over_bytes: number}
+export type QuotaWriter = {key: Key; name: string; path_count: number; last_write_at: number}
+export type Root = {id: string; path: string; generation: number; status: string; bytes: number | null; limit_bytes: number; over_bytes: number; top_writers: QuotaWriter[]}
 export type VaultPreview = {token: string; files: {path: string; bytes: number}[]; notes?: {name:string; risk:string; reason:string}[]}
 export type AppRow = {id: string; name: string; publisher: string; version: string; source: string; path: string}
 export type DependencyRow = {id: string; name: string; source: string; config_only: boolean; orphan: boolean; keep: boolean; present?: boolean; uninstall_available?: boolean; version?: string; path?: string}
@@ -65,7 +67,7 @@ export type DesktopState = {
   dependencies: {generation: number; busy: boolean; stage?: string; error?: string; errors?: string[]; result?: {residues?: Residues}};
   directories: {generation: number; roots: Root[]; vault: VaultItem[]};
   control: {capabilities: {available?: boolean; cpu?: boolean; memory?: boolean; io?: boolean; scope?: string; reason?: string; devices?: {id: string; label: string}[]}; managed: {key: Key; active: boolean; rule?: LimitRuleMatch | null}[]};
-  ai: {busy: boolean; request?: number; text?: string; error?: string; target?: string};
+  ai: {busy: boolean; request?: number; text?: string; error?: string; target?: string; actions?: AiAction[]};
   demo: {running: boolean; path: string};
 }
 type WorkspaceCall = {workspace: Workspace}
@@ -80,7 +82,7 @@ export type Calls = {
   python_env_preview: [{id: string}, PythonEnvironmentPreview];
   python_env_recycle: [{token: string; confirmed: true}, {path: string}];
   process_icons: [{keys: Key[]}, {icons: Record<string, string>; pending: boolean}];
-  process_rows: [Pagination & {tree?: boolean; sort?: string}, Page<ProcessRow>];
+  process_rows: [Pagination & {tree?: boolean; sort?: string; key?: Key}, Page<ProcessRow>];
   process_select: [{key: Key}, Selected];
   process_stop: [{key: Key; confirmed: true}, {message: string; exited: boolean}];
   process_trace: [{enabled: boolean}, unknown];
@@ -126,6 +128,7 @@ export type Calls = {
   settings_save: [{theme?: Theme; model?: string; key?: string; long_trace_min_free_mib?: number},
     Omit<Boot, 'platform' | 'home' | 'app_sources'>];
   settings_clear_key: [undefined, Omit<Boot, 'platform' | 'home' | 'app_sources'>];
+  cleanup_directory_check: [{path:string}, string];
   ai: [{mode: 'analyze' | 'predict' | 'cleanup'; file?: FileAi}, unknown];
   ai_request: [{request: number}, {messages: {role: string; content: string}[]}];
   ai_cancel: [undefined, unknown];

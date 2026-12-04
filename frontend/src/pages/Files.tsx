@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { ColumnDef, OnChangeFn, SortingState } from '@tanstack/react-table'
-import { useNavigate, useParams } from 'react-router'
+import { useLocation, useNavigate, useParams } from 'react-router'
 import { Archive, CheckCircle2, ChevronRight, Info, TriangleAlert, Trash2 } from 'lucide-react'
 import { AiPanel } from '../components/AiPanel'
 import { Confirm, ErrorNotice, Pagination, Panel, useDesktop, useOperation } from '../components/ui'
@@ -16,13 +16,15 @@ import './cleanup.css'
 const titles = {cleanup:'分类清理', large:'大文件清理', duplicates:'重复文件清理', matrix:'空间矩阵分析', ai:'AI 资产'}
 const risks: Record<string, string> = {low:'低风险', medium:'中风险', high:'高风险 · 仅查看'}
 
-function FileWorkspace({workspace, aiOnly = false}: {workspace:Workspace; aiOnly?:boolean}) {
+function FileWorkspace({workspace, aiOnly = false, scanPath}: {workspace:Workspace; aiOnly?:boolean; scanPath?:string}) {
   const {state, boot} = useDesktop()
   const navigate = useNavigate()
   const current = state.files.workspaces[workspace]
   const {run,busy,error} = useOperation()
   const [roots,setRoots] = useState(()=>[...new Set([boot.home, ...current.roots].filter(Boolean))])
-  const [included,setIncluded] = useState(current.roots.length ? current.roots : boot.home ? [boot.home] : [])
+  const [included,setIncluded] = useState(scanPath ? [] : current.roots.length ? current.roots : boot.home ? [boot.home] : [])
+  const [suggestedPath,setSuggestedPath] = useState(scanPath??'')
+  const scanRoots = [...new Set([...included,...(suggestedPath.trim() ? [suggestedPath.trim()] : [])])]
   const [scope,setScope] = useState('')
   const [group,setGroup] = useState('')
   const [search,setSearch] = useState('')
@@ -102,7 +104,7 @@ function FileWorkspace({workspace, aiOnly = false}: {workspace:Workspace; aiOnly
     <div className="scan-heading"><h1>{titles[aiOnly?'ai':workspace]}</h1>
       {workspace !== 'matrix' && <button aria-pressed={reportOpen} onClick={()=>setReportOpen(!reportOpen)}><Archive size={15}/>查看回收报告</button>}
     </div>
-    <ScanSettings home={boot.home} roots={roots} included={included} busy={busy} running={running}
+    <ScanSettings home={boot.home} roots={roots} included={included} scanEnabled={scanRoots.length>0} busy={busy} running={running}
       stopping={current.status.startsWith('正在停止')}
       toggle={(path)=>setIncluded((values)=>values.includes(path)?values.filter((value)=>value!==path):[...values,path])}
       add={()=>void run(async()=>{
@@ -113,13 +115,15 @@ function FileWorkspace({workspace, aiOnly = false}: {workspace:Workspace; aiOnly
         }
       })}
       start={()=>void run(async()=>{
-        await desktop('scan',{workspace,roots:included,kind:'folder',minimum})
+        await desktop('scan',{workspace,roots:scanRoots,kind:'folder',minimum})
         changeFilters();setScope('');setRelative('');setMessage('')
       })}
       stop={()=>void run(async()=>{
         if(current.duplicates.busy) await desktop('duplicates_cancel',{workspace})
         else await desktop('scan_cancel',{workspace})
       })}>
+      {scanPath && <label>建议目录 <input value={suggestedPath} disabled={running}
+        onChange={(event)=>setSuggestedPath(event.target.value)}/></label>}
       {minimumControl}
     </ScanSettings>
     <ScanProgress status={current.duplicates.message||current.status} message={message} active={running}
@@ -218,8 +222,10 @@ function FileWorkspace({workspace, aiOnly = false}: {workspace:Workspace; aiOnly
 
 export function FilesPage() {
   const {tool} = useParams()
+  const location = useLocation()
+  const scanPath = location.state?.scanPath as string | undefined
   if(tool==='python') return <PythonEnvironments/>
   if(tool==='quota'||tool==='vault') return <DirectoryPanel key={tool} mode={tool}/>
   const workspace = tool==='large'||tool==='duplicates'||tool==='matrix'?tool:'cleanup'
-  return <FileWorkspace key={tool??'cleanup'} workspace={workspace} aiOnly={tool==='ai'}/>
+  return <FileWorkspace key={scanPath ? location.key : tool??'cleanup'} workspace={workspace} aiOnly={tool==='ai'} scanPath={scanPath}/>
 }
