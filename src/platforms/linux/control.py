@@ -5,7 +5,17 @@ import re
 import select
 import uuid
 
+import psutil
+
 from ...core.processes import matching_process
+
+
+_CRITICAL_NAMES = {
+    'systemd', 'systemd-logind', 'systemd-udevd', 'dbus-daemon', 'dbus-broker',
+    'redesk', 'redesk-python', 'gnome-shell', 'gnome-session-b', 'kwin_wayland', 'kwin_x11',
+    'plasmashell', 'cinnamon', 'xfwm4', 'xfce4-session', 'mate-session', 'mutter',
+    'xorg', 'xwayland', 'sway', 'weston', 'hyprland',
+}
 
 
 class Controller:
@@ -66,9 +76,7 @@ class Controller:
             poller.register(descriptor, select.POLLIN)
             matching_process(key)
             if poller.poll(0): raise ValueError('目标进程已退出')
-            membership = Path(f'/proc/{key[0]}/cgroup').read_text().splitlines()
-            relative = next((line[3:] for line in membership if line.startswith('0::')), None)
-            source = (self.mount / relative.lstrip('/')).resolve() if relative is not None else None
+            source = self._membership(key[0])
             if source is None or (source != self.root and self.root not in source.parents):
                 raise ValueError('目标不在委派子树内；请在该委派环境中启动目标后重选，不迁移系统其他组的进程')
             if key not in self.groups:
@@ -112,6 +120,139 @@ class Controller:
                     'memory_metric': 'memory.current', 'memory_mode': 'hard' if memory_max is not None else 'pressure'}
         finally:
             os.close(descriptor)
+
+    def _membership(self, pid):
+        lines = Path(f'/proc/{pid}/cgroup').read_text().splitlines()
+        relative = next((line[3:] for line in lines if line.startswith('0::')), None)
+        return (self.mount / relative.lstrip('/')).resolve() if relative is not None else None
+
+    @staticmethod
+    def _write_high(group, value):
+        with os.fdopen(os.open(group / 'memory.high', os.O_WRONLY | os.O_NONBLOCK), 'wb') as stream:
+            stream.write(str(value).encode('ascii'))
+
+    def pressure_allowed(self, key, name, protected_pids, allowlist, lease=None):
+        target = matching_process(key)
+        if target.name() != name:
+            return False
+        record = self.groups.get(key)
+        group = lease['group'] if lease else record['path'] if record else None
+        members = [key[0]]
+        if group is not None:
+            if (group / 'cgroup.subtree_control').read_text().strip():
+                return False
+            members = list(map(int, (group / 'cgroup.procs').read_text().split()))
+            if key[0] not in members:
+                return False
+        excluded_names = _CRITICAL_NAMES | allowlist
+        for pid in members:
+            if pid in protected_pids:
+                return False
+            try:
+                process = psutil.Process(pid)
+                if (process.uids().effective != os.geteuid() or
+                        process.name().casefold() in excluded_names or
+                        int(Path(f'/proc/{pid}/oom_score_adj').read_text()) <= -900):
+                    return False
+            except (psutil.NoSuchProcess, FileNotFoundError):
+                if pid == key[0]:
+                    return False
+        return True
+
+    def pressure_apply(self, key, rss):
+        capabilities = self.capabilities()
+        if not capabilities['memory']:
+            raise ValueError(capabilities['reason'])
+        if not hasattr(os, 'pidfd_open'):
+            raise ValueError('需要 pidfd 身份校验支持')
+        descriptor = os.pidfd_open(key[0], 0)
+        try:
+            poller = select.poll()
+            poller.register(descriptor, select.POLLIN)
+            matching_process(key)
+            source = self._membership(key[0])
+            if source is None or not source.is_relative_to(self.root):
+                raise ValueError('目标不在 ReDesk 的 cgroup 委派子树内')
+            record = self.groups.get(key)
+            if record is not None and source != record['path']:
+                raise ValueError('目标已离开原受管组')
+            usage = int((source / 'memory.current').read_text()) if record else rss
+            page_size = os.sysconf('SC_PAGE_SIZE')
+            high = max(32 * 1024**2, usage * 4 // 5 // page_size * page_size)
+            if high >= usage:
+                return None
+            if record:
+                previous = (source / 'memory.high').read_text().strip()
+                if previous != 'max' and int(previous) <= high:
+                    return None
+                if poller.poll(0) or self._membership(key[0]) != source:
+                    raise ValueError('目标进程已退出或离开原组')
+                self._write_high(source, high)
+                return dict(kind='managed', group=source, previous=previous, high_bytes=high)
+
+            if any(item['path'] == source for item in self.groups.values()):
+                raise ValueError('目标属于另一 ReDesk 受管组')
+            if source != self.root:
+                defaults = {'cpu.max': 'max 100000', 'cpu.weight': '100', 'memory.high': 'max',
+                            'memory.max': 'max', 'memory.swap.max': 'max', 'memory.low': '0',
+                            'memory.min': '0', 'memory.oom.group': '0', 'memory.zswap.max': 'max',
+                            'cpuset.cpus': '', 'cpuset.mems': '', 'cpu.idle': '0',
+                            'cpu.uclamp.min': '0.00', 'cpu.uclamp.max': 'max',
+                            'io.max': '', 'io.weight': 'default 100', 'pids.max': 'max'}
+                if any((source / file).exists() and (source / file).read_text().strip() != value
+                       for file, value in defaults.items()):
+                    raise ValueError('目标原组已有独立资源策略，不自动迁移')
+            identity = source.stat()
+            parent = source if source == self.root else source.parent
+            group = parent / ('redesk-guard-' + str(key[0]) + '-' + uuid.uuid4().hex[:8])
+            group.mkdir()
+            try:
+                self._write_high(group, high)
+                matching_process(key)
+                if poller.poll(0) or self._membership(key[0]) != source:
+                    raise ValueError('目标进程已退出或离开原组')
+                (group / 'cgroup.procs').write_text(str(key[0]))
+            except (OSError, ValueError, psutil.Error):
+                group.rmdir()
+                raise
+            return dict(kind='temporary', group=group, source=source, high_bytes=high,
+                        source_identity=(identity.st_dev, identity.st_ino))
+        finally:
+            os.close(descriptor)
+
+    def pressure_restore(self, lease):
+        group = lease['group']
+        if not group.exists():
+            return ''
+        if lease['kind'] == 'managed':
+            if (group / 'memory.high').read_text().strip() == str(lease['high_bytes']):
+                self._write_high(group, lease['previous'])
+            return ''
+
+        self._write_high(group, 'max')
+        source = lease['source']
+        try:
+            identity = source.stat()
+        except FileNotFoundError:
+            identity = None
+        if identity is None or (identity.st_dev, identity.st_ino) != lease['source_identity']:
+            if not (group / 'cgroup.procs').read_text().strip():
+                group.rmdir()
+            return '原 cgroup 已失效，临时组的限额已解除。'
+        for pid in map(int, (group / 'cgroup.procs').read_text().split()):
+            try:
+                descriptor = os.pidfd_open(pid, 0)
+                try:
+                    poller = select.poll()
+                    poller.register(descriptor, select.POLLIN)
+                    if not poller.poll(0) and self._membership(pid) == group:
+                        (source / 'cgroup.procs').write_text(str(pid))
+                finally:
+                    os.close(descriptor)
+            except (ProcessLookupError, FileNotFoundError):
+                continue
+        group.rmdir()
+        return ''
 
     def is_attached(self, key):
         record = self.groups.get(key)

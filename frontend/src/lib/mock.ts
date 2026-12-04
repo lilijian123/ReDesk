@@ -1,4 +1,4 @@
-import type { Action, Boot, Dependency, DesktopState, FileRow, FileState, Key, LimitRule, LimitRuleDraft, MatrixTarget, LongTraceSession, Preview, Receipt, Residues, Root, TraceFeatures, Transport, VaultPreview, Workspace } from './contracts'
+import type { Action, Boot, Dependency, DesktopState, FileRow, FileState, Key, LimitRule, LimitRuleDraft, MatrixTarget, LongTraceSession, PressureGuardConfig, Preview, Receipt, Residues, Root, TraceFeatures, Transport, VaultPreview, Workspace } from './contracts'
 
 const sample: FileRow = {id:'demo-log', name:'sample.log', path:'/home/demo/Downloads/sample.log', bytes:16384, risk:'low', reason:'演示日志', readonly:false, group:'logs'}
 const key: Key = [4242, 1700000000]
@@ -21,11 +21,16 @@ export function createMock(): Transport {
     long_trace:{sessions:[]},
     python_environments:{job_id:'',generation:0,busy:false,phase:'idle',files_seen:0,skipped:0,total:0,errors:[]},
     files:{workspaces:{cleanup:emptyFile(), large:emptyFile(), duplicates:emptyFile(), matrix:emptyFile()}},
-    memory:{selected:null, total:8*1024**3, available:4*1024**3, percent:50, process_count:1},
+    memory:{selected:null, total:8*1024**3, available:4*1024**3, percent:50, process_count:1,pressure:{
+      memory:{some:1.3,full:0.2},io:{some:3.0,full:0.8},
+      swap:{total_bytes:2*1024**3,used_bytes:128*1024**2},
+      zram:{devices:1,capacity_bytes:2*1024**3,logical_bytes:128*1024**2,memory_bytes:49*1024**2},
+    }},
     apps:{busy:false, generation:0, stage:'等待扫描'},
     dependencies:{busy:false, generation:0},
     directories:{generation:0, roots:[], vault:[]},
-    control:{capabilities:{available:true,cpu:true,memory:true,io:true, devices:[{id:'8:0',label:'8:0'}]},managed:[]},
+    control:{capabilities:{available:true,cpu:true,memory:true,io:true, devices:[{id:'8:0',label:'8:0'}]},managed:[],
+      pressure_guard:{config:{enabled:false,threshold:10,low_priority:[],allowlist:[]},active:null,paused:false,events:[],message:''}},
     ai:{busy:false}, demo:{running:false,path:''},
   }
   const rows: Partial<Record<Workspace, FileRow[]>> = {}
@@ -338,6 +343,16 @@ export function createMock(): Transport {
       case 'ai_request': return {messages:[{role:'user',content:'演示摘要'}]}
       case 'ai_cancel': state.ai.busy = false; return state.ai
       case 'demo': state.demo = {running:Boolean(data.enabled),path:'/tmp/redesk-demo'}; return state.demo
+      case 'pressure_guard_save': {
+        const guard = state.control.pressure_guard!
+        guard.config = data as PressureGuardConfig
+        if (!guard.config.enabled) {guard.active=null;guard.paused=false}
+        return guard.config
+      }
+      case 'pressure_guard_restore':
+        state.control.pressure_guard!.active=null
+        state.control.pressure_guard!.paused=true
+        return null
       case 'process_limit_rules': return rules
       case 'process_limit_rule_save': {
         const draft = data as LimitRuleDraft

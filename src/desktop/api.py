@@ -30,9 +30,9 @@ class DesktopApi:
         self._files = files or FileService(purpose='cleanup')
         self._file_workspaces = {'cleanup': self._files,
                                  **{tool: FileService(purpose=tool) for tool in ('large', 'duplicates', 'matrix')}}
-        self._control = control or ProcessControl(protected_pids=protected_pids)
-        self._processes = processes or ProcessService(on_refresh=lambda rows:
-            self._control.apply_rules(rows, self._settings.process_limit_rules()))
+        self._control = control or ProcessControl(protected_pids=protected_pids,
+                                                  pressure_config=self._settings.pressure_guard())
+        self._processes = processes or ProcessService(on_refresh=self._refresh_processes)
         self._apps = apps or AppService()
         self._directories = directories or DirectoryService()
         self._dependencies = dependencies or DependencyService(self._directories.preview,
@@ -43,6 +43,17 @@ class DesktopApi:
         self._closed = False
         self._demo_process, self._demo_root = None, None
         self._lock = threading.RLock()
+
+    def _refresh_processes(self, rows, pressure):
+        self._control.apply_rules(rows, self._settings.process_limit_rules())
+        self._control.update_pressure(rows, pressure)
+
+    def _save_pressure_guard(self, **data):
+        if system.NAME != 'Linux':
+            raise ValueError('压力护栏仅支持 Linux')
+        config = self._settings.save_pressure_guard(**data)
+        self._control.configure_pressure(config)
+        return config
 
     def call(self, action, payload=None):
         try:
@@ -118,6 +129,8 @@ class DesktopApi:
             'ai_request': self._ai.request_data,
             'cleanup_directory_check': self._cleanup_directory_check,
             'process_limit_rules': self._settings.process_limit_rules,
+            'pressure_guard_save': self._save_pressure_guard,
+            'pressure_guard_restore': self._control.restore_pressure,
             'process_limit_rule_save': self._settings.save_process_limit_rule,
             'process_limit_rule_delete': self._settings.delete_process_limit_rule,
             'directory_add': self._directories.add, 'directory_remove': self._directories.remove,

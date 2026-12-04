@@ -67,15 +67,31 @@ export type Residues = {token: string; complete: boolean; review_only?: ResidueP
   items: (ResiduePath & {id: string; bytes: number})[]}
 export type Plan = {token: string; source?: string; registered_files?: {package:string; path:string; kind:string}[]; file_list_complete?: boolean; notes?: string[]; changes?: string[]; affected?: DependencyRow[]; message?: string; permission?: string}
 export type Boot = {theme: Theme; model: string; models: string[]; has_key: boolean; settings_error: string; long_trace_min_free_mib: number; platform: string; home: string; app_sources: string[]}
+export type PressureSample = {
+  memory: {some:number; full:number} | null;
+  io: {some:number; full:number} | null;
+  swap: {total_bytes:number; used_bytes:number} | null;
+  zram: {devices:number; capacity_bytes:number; logical_bytes:number; memory_bytes:number} | null;
+}
+export type PressureGuardConfig = {
+  enabled:boolean; threshold:number; low_priority:string[]; allowlist:string[];
+}
+export type PressureProtection = {
+  key:Key; name:string; kind:'temporary'|'managed'; high_bytes:number; timestamp:number;
+}
+export type PressureGuardState = {
+  config:PressureGuardConfig; active:PressureProtection|null; paused:boolean; message:string;
+  events:(PressureProtection & {action:'apply'|'restore'; reason:string})[];
+}
 export type DesktopState = {
-  memory: {selected: Selected | null; total: number; available: number; percent: number | null; process_count: number};
+  memory: {selected: Selected | null; total: number; available: number; percent: number | null; process_count: number; pressure: PressureSample | null};
   python_environments: PythonEnvironmentState;
   long_trace: LongTraceState;
   files: {workspaces: Record<Workspace, FileState>};
   apps: {generation: number; busy: boolean; stage: string; error?: string};
   dependencies: {generation: number; busy: boolean; stage?: string; error?: string; errors?: string[]; result?: {residues?: Residues}};
   directories: {generation: number; roots: Root[]; vault: VaultItem[]};
-  control: {capabilities: {available?: boolean; cpu?: boolean; memory?: boolean; io?: boolean; scope?: string; reason?: string; devices?: {id: string; label: string}[]}; managed: {key: Key; active: boolean; rule?: LimitRuleMatch | null}[]};
+  control: {capabilities: {available?: boolean; cpu?: boolean; memory?: boolean; io?: boolean; scope?: string; reason?: string; devices?: {id: string; label: string}[]}; managed: {key: Key; active: boolean; rule?: LimitRuleMatch | null}[]; pressure_guard:PressureGuardState|null};
   ai: {busy: boolean; request?: number; text?: string; error?: string; target?: string; actions?: AiAction[]};
   demo: {running: boolean; path: string};
 }
@@ -96,6 +112,8 @@ export type Calls = {
   process_stop: [{key: Key; confirmed: true}, {message: string; exited: boolean}];
   process_trace: [{enabled: boolean}, unknown];
   process_limit_apply: [ProcessLimits & {key: Key; confirmed: true}, unknown];
+  pressure_guard_save: [PressureGuardConfig, PressureGuardConfig];
+  pressure_guard_restore: [undefined, null];
   process_limit_rules: [undefined, LimitRule[]];
   process_limit_rule_save: [LimitRuleDraft, LimitRule];
   process_limit_rule_delete: [{id: string}, null];

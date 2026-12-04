@@ -11,6 +11,7 @@ import psutil
 from ..core.processes import matching_process
 from ..core.process_analysis import AnalysisHistory, sample_analysis
 from .resources import _key, _json, _report_json
+from .pressure_guard import PressureGuard
 
 
 def normalize_limits(cpu_cores=None, memory_bytes=None, hard_memory=False, device=None,
@@ -60,7 +61,7 @@ def match_rule(row, rules):
 
 
 class ProcessControl:
-    def __init__(self, backend=None, protected_pids=()):
+    def __init__(self, backend=None, protected_pids=(), pressure_config=None):
         if backend is None:
             if sys.platform == 'win32':
                 from ..platforms.windows.control import Controller
@@ -69,6 +70,8 @@ class ProcessControl:
             backend = Controller()
         self._backend = backend
         self._protected_pids = frozenset((*protected_pids, os.getpid(), 4 if sys.platform == 'win32' else 1))
+        self._pressure_guard = (PressureGuard(backend, self._protected_pids, pressure_config)
+                                if sys.platform.startswith('linux') else None)
         self._lock = threading.RLock()
         self._closed = threading.Event()
         self._managed, self._histories = {}, {}
@@ -80,7 +83,25 @@ class ProcessControl:
     def state(self):
         with self._lock:
             return _json({'capabilities': {**self._backend.capabilities(), 'logical_cpus': os.cpu_count() or 1},
-                          'managed': list(self._managed.values()), 'events': list(self._events)})
+                          'managed': list(self._managed.values()), 'events': list(self._events),
+                          'pressure_guard': self._pressure_guard.state() if self._pressure_guard else None})
+
+    def update_pressure(self, rows, sample):
+        with self._lock:
+            if self._pressure_guard is not None and not self._closed.is_set():
+                self._pressure_guard.update(rows, sample)
+
+    def configure_pressure(self, config):
+        with self._lock:
+            if self._pressure_guard is None:
+                raise ValueError('压力护栏仅支持 Linux')
+            self._pressure_guard.configure(config)
+
+    def restore_pressure(self):
+        with self._lock:
+            if self._pressure_guard is None:
+                raise ValueError('压力护栏仅支持 Linux')
+            self._pressure_guard.restore(manual=True)
 
     def apply(self, key, confirmed=False, **limits):
         key = _key(key)
@@ -99,6 +120,8 @@ class ProcessControl:
         with self._lock:
             if self._closed.is_set(): raise ValueError('管控服务已关闭')
             matching_process(key)
+            if self._pressure_guard is not None:
+                self._pressure_guard.restore_for(key)
             backend_limits = {name: value for name, value in limits.items()
                               if name not in ('cpu_weight', 'memory_high', 'memory_max') or value is not None}
             native = self._backend.apply(key, **backend_limits)
@@ -161,6 +184,8 @@ class ProcessControl:
         with self._lock:
             if self._closed.is_set(): raise ValueError('管控服务已关闭')
             if key not in self._managed: raise ValueError('该进程没有本应用管理的限制')
+            if self._pressure_guard is not None:
+                self._pressure_guard.restore_for(key)
             self._backend.clear(key)
             stamp = time.time()
             self._managed[key].update(active=False, cleared_at=stamp, error='', rule=rule)
@@ -202,4 +227,8 @@ class ProcessControl:
     def shutdown(self):
         self._closed.set()
         with self._lock:
-            self._backend.shutdown()
+            try:
+                if self._pressure_guard is not None:
+                    self._pressure_guard.restore('ReDesk 正在关闭')
+            finally:
+                self._backend.shutdown()

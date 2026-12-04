@@ -8,6 +8,7 @@ import { desktop } from '../lib/tauri'
 import { formatBytes } from '../lib/format'
 import type { AiAction, Key, Selected } from '../lib/contracts'
 import { BlockTrace } from './BlockTrace'
+import { PressurePanel } from './PressurePanel'
 import type { LimitRule, LimitRuleDraft, ProcessLimits } from '../lib/tauri'
 
 const PerformanceChart = lazy(()=>import('../components/PerformanceChart'))
@@ -216,7 +217,7 @@ function ProcessDetails({process,recommendation}: {process:Selected; recommendat
 }
 
 export function MemoryPage() {
-  const {boot,state:{memory}} = useDesktop()
+  const {boot,state:{memory,control}} = useDesktop()
   const [rulesOpen,setRulesOpen] = useState(false)
   const {run,busy,error} = useOperation()
   const [page,setPage] = useState(0)
@@ -250,6 +251,8 @@ export function MemoryPage() {
   const processIcons = new Map(icons.flatMap(({data})=>
     Object.entries(data?.icons??{}).map(([key,src])=>[key.split(':').map(Number).join(':'),src] as const)))
   return <><h1>内存监测</h1><p className="muted">每秒采样 · 物理内存 {formatBytes(memory.total)} · 可用 {formatBytes(memory.available)} · {memory.process_count} 个进程</p>
+    <PressurePanel platform={boot.platform} sample={memory.pressure} guard={control.pressure_guard}
+      reason={control.capabilities.memory ? undefined : control.capabilities.reason} selectedName={selected?.name}/>
     {boot.platform==='Linux' && <button onClick={()=>setRulesOpen(true)}>管理限额规则</button>}
     {rulesOpen && <RuleDrawer close={()=>setRulesOpen(false)}/>}
     <div className="columns"><Panel title="进程">

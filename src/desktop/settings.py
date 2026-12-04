@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from ..core import ai
 from .process_control import normalize_limits
+from .pressure_guard import guard_config
 
 
 def _rule_fields(name, dimension, value, limits):
@@ -35,6 +36,7 @@ class DesktopSettings:
         self._theme, self._model, self._key, self._error = 'light', ai.MODELS[0], '', ''
         self._rules = []
         self._matrix_exclusions = []
+        self._pressure_guard = guard_config()
         self._long_trace_min_free_mib = 2048
         try:
             if self._path.exists():
@@ -59,6 +61,7 @@ class DesktopSettings:
                     fields = _rule_fields(rule['name'], rule['dimension'], rule['value'], rule['limits'])
                     rules.append({**fields, 'id': id, 'updated_at': stamp})
                 self._rules = rules
+                self._pressure_guard = guard_config(**values.get('pressure_guard', {}))
             else:
                 # 延续旧版主题/模型偏好；这一步不创建Qt界面。
                 from PySide6.QtCore import QSettings
@@ -102,9 +105,11 @@ class DesktopSettings:
             self._theme, self._model, self._error = theme, model, ''
             return self.public()
 
-    def _write(self, theme, model, rules, min_free, exclusions=None):
+    def _write(self, theme, model, rules, min_free, exclusions=None, pressure_guard=None):
         if exclusions is None:
             exclusions = self._matrix_exclusions
+        if pressure_guard is None:
+            pressure_guard = self._pressure_guard
         self._root.mkdir(parents=True, exist_ok=True)
         temporary = None
         try:
@@ -112,7 +117,8 @@ class DesktopSettings:
                     prefix='.desktop-settings.', suffix='.tmp', delete=False) as stream:
                 temporary = Path(stream.name)
                 json.dump({'theme': theme, 'model': model, 'process_limit_rules': rules,
-                           'long_trace_min_free_mib': min_free, 'matrix_exclusions': exclusions}, stream)
+                           'long_trace_min_free_mib': min_free, 'matrix_exclusions': exclusions,
+                           'pressure_guard': pressure_guard}, stream)
             os.replace(temporary, self._path)
         finally:
             if temporary is not None and temporary.exists(): temporary.unlink()
@@ -154,6 +160,17 @@ class DesktopSettings:
             self._write(self._theme, self._model, self._rules, self._long_trace_min_free_mib, paths)
             self._matrix_exclusions = paths
             return paths
+
+    def pressure_guard(self):
+        with self._lock:
+            return dict(self._pressure_guard)
+
+    def save_pressure_guard(self, enabled, threshold, low_priority, allowlist):
+        config = guard_config(enabled, threshold, low_priority, allowlist)
+        with self._lock:
+            self._write(self._theme, self._model, self._rules, self._long_trace_min_free_mib, pressure_guard=config)
+            self._pressure_guard = config
+            return config
 
     def clear_key(self):
         with self._lock:

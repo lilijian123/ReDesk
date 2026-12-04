@@ -69,6 +69,11 @@ class ProcessService:
         self._memory_history = MemoryHistory()
         self._history = AnalysisHistory()
         self._snapshot = None
+        self._pressure = None
+        self._read_pressure = None
+        if system.NAME == 'Linux':
+            from ..platforms.linux.psi import read_pressure
+            self._read_pressure = read_pressure
         self._rows = ()
         self._parents = {}
         self._key = None
@@ -112,16 +117,18 @@ class ProcessService:
 
     def _sample_all(self):
         snapshot = sample_memory(self._memory_history)
+        pressure = self._read_pressure() if self._read_pressure else None
         with self._lock:
             if not self._closed.is_set():
                 self._snapshot, self._rows = snapshot, snapshot.processes
+                self._pressure = pressure
                 self._parents = {row.key: row.parent_key for row in snapshot.processes if row.parent_key is not None}
                 active = {row.key for row in self._rows}
                 self._icons = {key:data for key,data in self._icons.items() if key in active}
                 self._icon_queue = {key:None for key in self._icon_queue if key in active}
                 self._icon_pending.intersection_update(active)
         if self._on_refresh is not None and not self._closed.is_set():
-            self._on_refresh(snapshot.processes)
+            self._on_refresh(snapshot.processes, pressure)
 
     def icons(self, keys):
         if not isinstance(keys, list) or len(keys)>32:
@@ -215,7 +222,7 @@ class ProcessService:
             result = {'total': snapshot.total if snapshot else 0,
                       'available': snapshot.available if snapshot else 0,
                       'percent': snapshot.percent if snapshot else None,
-                      'process_count': len(self._rows),
+                      'process_count': len(self._rows), 'pressure': self._pressure,
                       'updated': snapshot.timestamp if snapshot else None, 'selected': None}
             if self._key:
                 row = next((row for row in self._rows if row.key == self._key), None)

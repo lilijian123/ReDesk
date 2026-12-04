@@ -5,13 +5,14 @@ import { isTauri } from '@tauri-apps/api/core'
 import { WindowControls } from './components/WindowControls'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { Activity, Archive, Boxes, ChevronDown, Cpu, FolderSearch, HardDrive, Layers2, PackageOpen, PanelLeftClose, PanelLeftOpen, Settings, ShieldCheck, Sparkles, Trash2 } from 'lucide-react'
-import { DesktopContext, ErrorNotice } from './components/ui'
+import { DesktopContext, ErrorNotice, useOperation } from './components/ui'
 import { Button } from './components/Button'
 import { desktop } from './lib/tauri'
 import { usePreferences, useTasks, type BackgroundTask } from './lib/store'
 import { formatBytes } from './lib/format'
 import { usePythonStream } from './lib/usePythonStream'
 import { MemoryPage } from './pages/Memory'
+import { pressureLabel } from './pages/PressurePanel'
 import { FilesPage } from './pages/Files'
 import { AppsPage } from './pages/Apps'
 import { SettingsPage } from './pages/Settings'
@@ -36,6 +37,7 @@ function StatusBar({bytes, captureAuthorized}: {bytes:number; captureAuthorized:
   const {pathname} = useLocation()
   const tasks = useTasks((state)=>state.tasks)
   const [expanded,setExpanded] = useState(false)
+  const restore = useOperation()
   const current = groups.map((group)=>group.links.find(([path])=>path===pathname)).find(Boolean)
   return <header className="status-bar">
     <span className="current-page">{current?.[1] ?? 'ReDesk'}{!isTauri() && <small className="mock-state">浏览器 Mock</small>}</span>
@@ -51,7 +53,10 @@ function StatusBar({bytes, captureAuthorized}: {bytes:number; captureAuthorized:
           {tasks.length ? <ul>{tasks.map((task)=><li key={task.id}>
             <NavLink to={task.path} onClick={()=>setExpanded(false)}>{task.label}</NavLink>
             <span>{task.detail}</span>
+            {task.id==='pressure-guard' && <button disabled={restore.busy}
+              onClick={()=>void restore.run(async()=>{await desktop('pressure_guard_restore')})}>一键恢复</button>}
           </li>)}</ul> : <p className="muted">暂无运行中的任务</p>}
+          <ErrorNotice error={restore.error}/>
         </div>}
       </div>
     </div>
@@ -84,6 +89,10 @@ function DesktopLayout() {
       tasks.push({id:'python',label:'环境扫描',path:'/files/python',detail:state.python_environments.files_seen+' 条路径'})
     if (state.apps.busy || state.dependencies.busy)
       tasks.push({id:'apps',label:'应用清理',path:'/apps',detail:state.dependencies.stage || state.apps.stage})
+    const protection = state.control.pressure_guard?.active
+    if (protection)
+      tasks.push({id:'pressure-guard',label:pressureLabel(protection.kind),path:'/memory#pressure-guard',
+        detail:protection.name+' · PID '+protection.key[0]})
     setTasks(tasks)
   },[stream.data,setTasks])
   const vaultBytes = stream.data?.directories.vault.reduce((total,item)=>item.status==='vaulted'?total+item.bytes:total,0) ?? 0

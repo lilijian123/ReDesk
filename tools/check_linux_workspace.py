@@ -5,15 +5,18 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 from unittest import TestCase, main, skipUnless
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from types import SimpleNamespace
 
 from src.core.batch import scan_batch
 from src.core.cleanup import classify_cleanup
 from src.core.files import prepare_cleanup, scan_directory
 from src.desktop.ai import structured_answer
+from src.desktop.pressure_guard import PressureGuard
 from src.desktop.dependencies import ResiduePreview
 from src.desktop.directory_governance import DirectoryService
 from src.desktop.files import FileService
+from src.platforms.linux.psi import read_pressure
 from src.platforms.linux.block_trace import mqsim_text, parse_blktrace
 
 
@@ -31,6 +34,62 @@ class LinuxWorkspaceTests(TestCase):
         self.assertEqual([item['confidence'] for item in public['items']], ['high', 'medium', 'low'])
         self.assertEqual([item['confidence'] for item in public['review_only']], ['medium', 'low'])
         self.assertEqual(len(preview.entries), 3)
+
+    def test_psi_swap_and_zram_distinguish_missing_files_from_zero(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            pressure = root / 'pressure'
+            pressure.mkdir()
+            (pressure / 'memory').write_text('some avg10=12.50 avg60=0 total=0\nfull avg10=0.00 total=0\n')
+            (root / 'swaps').write_text('Filename Type Size Used Priority\n/dev/zram0 partition 2048 512 100\n')
+            block = root / 'block'
+            zram = block / 'zram0'
+            zram.mkdir(parents=True)
+            (zram / 'disksize').write_text('2097152\n')
+            (zram / 'mm_stat').write_text('524288 131072 196608 0 0\n')
+            sample = read_pressure(root, block)
+            self.assertEqual(sample['memory'], {'some': 12.5, 'full': 0.0})
+            self.assertIsNone(sample['io'])
+            self.assertEqual(sample['swap'], {'total_bytes': 2097152, 'used_bytes': 524288})
+            self.assertEqual(sample['zram']['memory_bytes'], 196608)
+            self.assertEqual(sample['zram']['logical_bytes'], 524288)
+
+    def test_pressure_guard_targets_only_opted_in_processes_and_restores(self):
+        backend = Mock()
+        backend.pressure_allowed.return_value = True
+        backend.capabilities.return_value = {'memory': True, 'reason': ''}
+        backend.pressure_apply.return_value = {'kind': 'temporary', 'high_bytes': 100}
+        guard = PressureGuard(backend, protected_pids={1, 5}, config={
+            'enabled': True, 'threshold': 10, 'low_priority': ['blocked', 'first', 'second'],
+            'allowlist': ['blocked'],
+        })
+        rows = [SimpleNamespace(key=(pid, 100.), name=name, rss=size * 1024**2) for pid,name,size in (
+            (5, 'first', 900), (8, 'blocked', 900), (9, 'unlisted', 900), (10, 'second', 800),
+            (11, 'first', 200), (12, 'first', 300))]
+        for _ in range(3):
+            guard.update(rows, {'memory': {'some': 20}})
+        backend.pressure_apply.assert_called_once()
+        self.assertEqual(guard.state()['active']['key'], (12, 100.))
+        guard.restore(manual=True)
+        guard.update(rows, {'memory': {'some': 20}})
+        self.assertIsNone(guard.state()['active'])
+        for _ in range(5):
+            guard.update(rows, {'memory': {'some': 1}})
+        guard.update(rows, {'memory': {'some': 20}})
+        self.assertEqual(backend.pressure_apply.call_count, 2)
+        for _ in range(5):
+            guard.update(rows, {'memory': {'some': 1}})
+        self.assertIsNone(guard.state()['active'])
+        self.assertEqual(backend.pressure_restore.call_count, 2)
+
+        guard.update(rows, {'memory': {'some': 20}})
+        backend.pressure_restore.side_effect = [OSError('busy'), '']
+        with self.assertRaises(OSError):
+            guard.configure({**guard.state()['config'], 'threshold': 11})
+        self.assertIsNotNone(guard.state()['active'])
+        guard.update(rows, {'memory': {'some': 20}})
+        self.assertIsNone(guard.state()['active'])
+        self.assertEqual(backend.pressure_apply.call_count, 3)
 
     def test_ai_suggestions_are_bound_to_the_analyzed_target(self):
         text, actions = structured_answer(

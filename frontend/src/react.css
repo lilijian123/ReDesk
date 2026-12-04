@@ -91,6 +91,8 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible { 
 .trace-feature-charts figure { min-width:0; }
 .trace-ratio { height:.35rem; background:var(--warning); border-radius:1rem; overflow:hidden; }
 .trace-ratio span { display:block; height:100%; background:var(--accent); }
+#pressure-guard textarea { max-width:100%; border:1px solid var(--line); background:var(--control);
+  color:var(--text); border-radius:.4rem; padding:.45rem .65rem; vertical-align:top; }
 .quota-writers a { padding:.15rem .45rem; border:1px solid var(--line); border-radius:.4rem; background:var(--status); }
 .residue-confidence { display:inline-block; padding:0 .35rem; border-radius:.3rem; white-space:nowrap; font-size:.78rem; }
 .residue-confidence[data-confidence=high] { color:#13543b; background:#d9f3e6; }
