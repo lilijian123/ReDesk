@@ -170,7 +170,7 @@ def scan_directory(root, cancel=None, limit=None, progress=None, *, backend='aut
     if limit is not None and limit <= 0:
         raise ValueError('扫描数量限制必须大于0')
     cancel = cancel or threading.Event()
-    if backend != 'python':
+    if backend != 'python' and not exclude_paths:
         native_snapshot = system.scan_native(root, cancel, limit, progress, minimum_bytes=minimum_bytes)
         if native_snapshot is not None:
             return native_snapshot
@@ -193,14 +193,14 @@ def scan_directory(root, cancel=None, limit=None, progress=None, *, backend='aut
                 for entry in entries:
                     if cancel.is_set():
                         break
+                    if exclude_paths and Path(entry.path) in exclude_paths:
+                        continue
                     try:
                         info = entry.stat(follow_symlinks=False)
                         if system.is_link(info):
                             omitted += 1
                         elif stat.S_ISDIR(info.st_mode):
                             child = Path(entry.path)
-                            if child in exclude_paths:
-                                continue
                             if root_device is not None and (info.st_dev != root_device or child in _LINUX_VIRTUAL):
                                 omitted += 1
                             else:

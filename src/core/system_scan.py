@@ -14,7 +14,7 @@ _SCAN_FILE_LIMIT = 250_000
 _SCAN_SECONDS = 120
 
 
-def run_worker(root, destination, minimum_bytes):
+def run_worker(root, destination, minimum_bytes, exclusions='[]'):
     root = validate_plain_path(root)
     if os.geteuid() == 0 or not root.is_relative_to('/usr'):
         raise ValueError('系统目录扫描仅支持普通用户读取 /usr')
@@ -26,7 +26,8 @@ def run_worker(root, destination, minimum_bytes):
         print(json.dumps(asdict(progress), ensure_ascii=False), flush=True)
 
     snapshot = scan_directory(root, limit=_SCAN_FILE_LIMIT, progress=publish,
-                              backend='python', minimum_bytes=minimum_bytes, workers=3)
+                              backend='python', minimum_bytes=minimum_bytes, workers=3,
+                              exclude_paths=frozenset(map(Path, json.loads(exclusions))))
     with Path(destination).open('x', encoding='utf-8') as output:
         metadata = {name: getattr(snapshot, name) for name in snapshot.__dataclass_fields__
                     if name not in ('root', 'files')}
@@ -36,12 +37,13 @@ def run_worker(root, destination, minimum_bytes):
         ]}, output, ensure_ascii=False)
 
 
-async def scan_system_directory(root, cancel, progress, minimum_bytes):
+async def scan_system_directory(root, cancel, progress, minimum_bytes, exclude_paths=()):
     with TemporaryDirectory(prefix='redesk-system-scan-') as temporary:
         target = Path(temporary) / 'snapshot.json'
         entry = ['--scan-worker'] if getattr(sys, 'frozen', False) else ['-m', 'src.core.system_scan']
         process = await asyncio.create_subprocess_exec(
             sys.executable, *entry, str(root), str(target), str(minimum_bytes),
+            json.dumps(sorted(map(str, exclude_paths))),
             stdout=asyncio.subprocess.PIPE, start_new_session=True,
         )
         loop = asyncio.get_running_loop()
@@ -75,4 +77,4 @@ async def scan_system_directory(root, cancel, progress, minimum_bytes):
 
 
 if __name__ == '__main__':
-    run_worker(sys.argv[1], sys.argv[2], int(sys.argv[3]))
+    run_worker(sys.argv[1], sys.argv[2], int(sys.argv[3]), *sys.argv[4:])

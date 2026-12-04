@@ -34,6 +34,7 @@ class DesktopSettings:
         self._lock = threading.RLock()
         self._theme, self._model, self._key, self._error = 'light', ai.MODELS[0], '', ''
         self._rules = []
+        self._matrix_exclusions = []
         self._long_trace_min_free_mib = 2048
         try:
             if self._path.exists():
@@ -46,6 +47,10 @@ class DesktopSettings:
                     self._long_trace_min_free_mib = min_free
                 else:
                     self._error = '磁盘预留空间配置无效，已使用默认值。'
+                exclusions = values.get('matrix_exclusions', [])
+                if isinstance(exclusions, list):
+                    self._matrix_exclusions = [path for path in exclusions
+                                               if isinstance(path, str) and Path(path).is_absolute()]
                 rules = []
                 for rule in values.get('process_limit_rules', []):
                     id, stamp = rule['id'], rule['updated_at']
@@ -97,7 +102,9 @@ class DesktopSettings:
             self._theme, self._model, self._error = theme, model, ''
             return self.public()
 
-    def _write(self, theme, model, rules, min_free):
+    def _write(self, theme, model, rules, min_free, exclusions=None):
+        if exclusions is None:
+            exclusions = self._matrix_exclusions
         self._root.mkdir(parents=True, exist_ok=True)
         temporary = None
         try:
@@ -105,7 +112,7 @@ class DesktopSettings:
                     prefix='.desktop-settings.', suffix='.tmp', delete=False) as stream:
                 temporary = Path(stream.name)
                 json.dump({'theme': theme, 'model': model, 'process_limit_rules': rules,
-                           'long_trace_min_free_mib': min_free}, stream)
+                           'long_trace_min_free_mib': min_free, 'matrix_exclusions': exclusions}, stream)
             os.replace(temporary, self._path)
         finally:
             if temporary is not None and temporary.exists(): temporary.unlink()
@@ -132,6 +139,21 @@ class DesktopSettings:
                 raise ValueError('规则不存在')
             self._write(self._theme, self._model, rules, self._long_trace_min_free_mib)
             self._rules = rules
+
+    def matrix_exclusions(self):
+        with self._lock:
+            return list(self._matrix_exclusions)
+
+    def set_matrix_exclusion(self, path, exclude):
+        with self._lock:
+            paths = list(self._matrix_exclusions)
+            if exclude and path not in paths:
+                paths.append(path)
+            elif not exclude and path in paths:
+                paths.remove(path)
+            self._write(self._theme, self._model, self._rules, self._long_trace_min_free_mib, paths)
+            self._matrix_exclusions = paths
+            return paths
 
     def clear_key(self):
         with self._lock:

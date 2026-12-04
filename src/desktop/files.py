@@ -107,7 +107,7 @@ class FileService:
                         errors=list(self._errors), categories=[dict(id=key, name=name) for key, name in CATEGORIES.items()],
                         duplicates={**self._duplicate_state, 'job': self._duplicate_job}, operation=dict(self._operation))
 
-    def scan(self, roots, kind='folder', minimum=1024**2):
+    def scan(self, roots, kind='folder', minimum=1024**2, *, exclude_paths=()):
         if type(minimum) is not int or minimum < 1:
             raise ValueError('最小文件大小必须大于0')
         if kind not in ('folder', 'disk'):
@@ -116,6 +116,7 @@ class FileService:
             raise ValueError('请选择具体扫描目录')
         if kind == 'disk' and system.NAME != 'Windows':
             raise ValueError('当前平台不支持整盘扫描，请选择具体目录')
+        exclusions = tuple(map(Path, exclude_paths))
         paths = []
         for value in roots:
             if not isinstance(value, (str, os.PathLike)) or not str(value).strip():
@@ -132,7 +133,10 @@ class FileService:
             validate_plain_path(path)
             if not path.is_dir():
                 raise ValueError('请选择可访问的目录')
-            paths.append(path)
+            if not any(path.is_relative_to(excluded) for excluded in exclusions):
+                paths.append(path)
+        if not paths:
+            raise ValueError('所选目录均在扫描排除列表中')
         with self._lock:
             self._available()
             self._cancel.set()
@@ -171,7 +175,8 @@ class FileService:
             def work():
                 try:
                     batch = scan_batch(paths, cancel=cancel, progress=progress,
-                                       minimum_bytes=minimum if self._purpose == 'duplicates' else 0)
+                                       minimum_bytes=minimum if self._purpose == 'duplicates' else 0,
+                                       exclude_paths=exclusions)
                     with self._lock:
                         if generation != self._generation:
                             return
@@ -429,7 +434,7 @@ class FileService:
                 if generation != self._generation or analysis is None:
                     raise ValueError('扫描结果已更新，请刷新矩阵')
                 self._matrices[scope] = analysis
-                self._matrix_parents[scope] = {entry.relative: parent for parent, entries in analysis.children.items()
+                self._matrix_parents[scope] = {entry.relative: (parent, entry.name) for parent, entries in analysis.children.items()
                                               for entry in entries if isinstance(entry, DirectoryEntry)}
                 parents = self._matrix_parents[scope]
         if not isinstance(relative, str) or relative not in analysis.children:
@@ -437,21 +442,49 @@ class FileService:
         nodes = []
         entries = analysis.children[relative]
         displayed = entries if len(entries) <= 200 else entries[:199]
+        total = sum(entry.size for entry in entries)
         for entry in displayed:
             directory = isinstance(entry, DirectoryEntry)
+            path = None
+            if directory:
+                components = entry.relative.split('/', 2)
+                if len(components) == 3 and '\0' not in components[2]:
+                    path = batch.snapshots[int(components[1])].root / components[2]
+            else:
+                path = entry.record.path
             nodes.append(dict(id=entry.relative if directory else record_key(entry.record), name=entry.name,
                               bytes=entry.size, count=entry.count, directory=directory,
+                              modified_ns=entry.modified_ns or None,
+                              share=entry.size / total if total else 0,
+                              path=str(path) if path is not None else None,
                               relative=entry.relative if directory else ''))
         if len(entries) > 200:
             remainder = entries[199:]
-            nodes.append(dict(id='', name='其它', bytes=sum(entry.size for entry in remainder),
-                              count=sum(entry.count for entry in remainder), directory=False, relative=''))
-        parent = parents.get(relative, '')
+            size = sum(entry.size for entry in remainder)
+            nodes.append(dict(id='', name='其它', bytes=size, count=sum(entry.count for entry in remainder),
+                              modified_ns=max(entry.modified_ns for entry in remainder) or None,
+                              share=size / total if total else 0, path=None, directory=False, relative=''))
+        breadcrumbs = []
+        cursor = relative
+        while cursor:
+            parent, label = parents[cursor]
+            breadcrumbs.append(dict(relative=cursor, name=label))
+            cursor = parent
+        breadcrumbs.append(dict(relative='', name=scope or '所有位置'))
+        breadcrumbs.reverse()
         with self._lock:
             if generation != self._generation:
                 raise ValueError('扫描结果已更新，请刷新矩阵')
-        return dict(path=analysis.directories[relative].name if relative in analysis.directories else '文件明细',
-                    relative=relative, parent=parent, nodes=nodes)
+        return dict(relative=relative, generation=generation, breadcrumbs=breadcrumbs, nodes=nodes)
+
+    def matrix_target(self, scope, relative, id, generation):
+        matrix = self.matrix(scope, relative)
+        if matrix['generation'] != generation:
+            raise ValueError('矩阵结果已更新，请重新选择')
+        path = next((node['path'] for node in matrix['nodes'] if node['id'] == id), None)
+        if path is None:
+            raise ValueError('只能操作当前矩阵中的实际文件或子目录')
+        return path
 
     @staticmethod
     def _duplicate_keep(records, rule):

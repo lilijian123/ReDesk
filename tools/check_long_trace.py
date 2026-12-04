@@ -9,12 +9,69 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.desktop.settings import DesktopSettings
+from src.platforms.linux.trace_features import QueueDepth, TraceFeatures
 from src.platforms.linux.long_trace import LongTraceService, NativeRecords, _capture, _export, _ingest_export, _write_state
 
 
-def record(stamp, sector, direction, device, payload=b''):
+def record(stamp, sector, direction, device, payload=b'', stage=7):
     return struct.pack('<IIQQIIIIIHH', 0x65617407, 1, stamp, sector, 4096,
-                       direction << 16 | 7, 42, device, 0, 0, len(payload)) + payload
+                       direction << 16 | stage, 42, device, 0, 0, len(payload)) + payload
+
+
+def test_features_are_bounded_and_count_the_complete_stream():
+    feature = TraceFeatures()
+    for index in range(500):
+        feature.add(index * 10**9, '8:0', index * 64, (8, 32, 96, 128)[index % 4], index % 2 == 0)
+    result = feature.snapshot()
+    assert result['sizes'] == [125, 125, 125, 125]
+    assert (result['reads'], result['writes']) == (250, 250)
+    assert 0 < len(result['lba']) <= 128
+    assert {point['device'] for point in result['lba']} == {'8:0'}
+    assert {point['read'] for point in result['lba']} == {True, False}
+
+
+def test_queue_depth_weights_time_and_uses_one_start_stage_per_device():
+    depth = QueueDepth()
+    for stamp, device, stage, sector in (
+        (0, '8:0', 'D', 10),
+        (500_000_000, '8:0', 'D', 20),
+        (0, '8:16', 'Q', 10),
+        (100_000_000, '8:16', 'I', 10),
+        (1_000_000_000, '8:0', 'C', 10),
+        (1_500_000_000, '8:0', 'C', 20),
+        (1_500_000_000, '8:16', 'C', 10),
+    ):
+        depth.add(stamp, device, stage, sector, 8, True)
+    result = depth.snapshot(finished=True)
+    dispatch = result['8:0']
+    assert dispatch['basis'] == 'D' and dispatch['max_qd'] == 2
+    assert abs(dispatch['avg_qd'] - 4/3) < 1e-9
+    assert dispatch['windows'] == [
+        {'seconds': 0.0, 'avg_qd': 1.5, 'max_qd': 2},
+        {'seconds': 1.0, 'avg_qd': 1.0, 'max_qd': 1},
+    ]
+    fallback = result['8:16']
+    assert fallback['basis'] == 'I' and fallback['max_qd'] == 1
+    assert fallback['matched'] == 1
+
+    queue_only = QueueDepth()
+    queue_only.add(0, '8:0', 'Q', 0, 8, True)
+    queue_only.add(240_000_000_000, '8:0', 'C', 0, 8, True)
+    wide = queue_only.snapshot(finished=True)['8:0']
+    assert wide['basis'] == 'Q' and wide['avg_qd'] == 1 and wide['max_qd'] == 1
+    assert len(wide['windows']) <= 120
+
+    native_depth = QueueDepth()
+    # Device depth still sees completion events when MQSim requests are PID-filtered.
+    decoder = NativeRecords(pid=99, on_depth=native_depth.add)
+    device = 8 << 20
+    raw = b''.join(record(stamp, 10, 1, device, stage=stage) for stamp, stage in (
+        (0, 1), (100_000_000, 7), (200_000_000, 6), (300_000_000, 7), (400_000_000, 8),
+    ))
+    assert not list(decoder.feed(raw))
+    native = native_depth.snapshot(finished=True)[device]
+    assert native['basis'] == 'D' and native['matched'] == 1
+    assert native['max_qd'] == 1 and abs(native['avg_qd'] - .5) < 1e-9
 
 
 def test_disk_guard():
@@ -56,6 +113,8 @@ def test_disk_guard():
 
 
 def main():
+    test_features_are_bounded_and_count_the_complete_stream()
+    test_queue_depth_weights_time_and_uses_one_start_stage_per_device()
     test_disk_guard()
     first = record(30, 96, 1, 8 << 20, b'data')
     second = record(10, 48, 2, 8 << 20)

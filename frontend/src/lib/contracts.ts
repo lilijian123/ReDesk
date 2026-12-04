@@ -8,7 +8,12 @@ type Pagination = {offset?: number; limit?: number; query?: string}
 export type ProcessRow = {id: string; key: Key; name: string; rss: number | null; depth: number}
 export type Point = [number, number | null]
 export type Fields = Record<string, string | number | boolean | null>
-export type BlockState = {active: boolean; stopping: boolean; partial: boolean; status: string; count: number; devices: Record<string, number>; attributed_threads?: number; capture_devices?: string[]}
+export type QueueDepth = {basis:'D'|'I'|'Q'; window_seconds:number; avg_qd:number; max_qd:number; matched:number;
+  late_events:number; unmatched_starts:number; unmatched_completions:number;
+  windows:{seconds:number; avg_qd:number; max_qd:number}[]}
+export type TraceFeatures = {reads:number; writes:number; sizes:number[]; queue_depth?:Record<string,QueueDepth>;
+  lba:{seconds:number; device:string; sector:string; read:boolean}[]}
+export type BlockState = {features?:TraceFeatures|null; active: boolean; stopping: boolean; partial: boolean; status: string; count: number; devices: Record<string, number>; attributed_threads?: number; capture_devices?: string[]}
 export type LongTraceOptions = {
   stop_on_close: boolean; stop_on_target_exit: boolean; min_free_bytes?: number;
   buffer_kib?: number; buffer_count?: number;
@@ -19,7 +24,7 @@ export type LongTraceSession = {
   id:string; pid:number|null; created:number|null; devices:string[]; directory:string; options:LongTraceOptions;
   status:LongTracePhase; started_at:number|null; ended_at:number|null; reason:string|null;
   bytes_written:number; read_count:number; write_count:number; read_bytes:number; write_bytes:number; dropped:number|null;
-  raw_path:string; target_alive:boolean|null; free_bytes:number|null; samples:LongTraceSample[];
+  features?:TraceFeatures|null; raw_path:string; target_alive:boolean|null; free_bytes:number|null; samples:LongTraceSample[];
   export:{status:'idle'|'running'|'done'|'failed'; processed_bytes:number; total_bytes:number; rows:number; path:string|null; paths:string[]; error:string|null};
   error:string|null;
 }
@@ -52,6 +57,10 @@ export type VaultPreview = {token: string; files: {path: string; bytes: number}[
 export type AppRow = {id: string; name: string; publisher: string; version: string; source: string; path: string}
 export type DependencyRow = {id: string; name: string; source: string; config_only: boolean; orphan: boolean; keep: boolean; present?: boolean; uninstall_available?: boolean; version?: string; path?: string}
 export type Dependency = DependencyRow & {dependencies: DependencyRow[]; reverse_dependencies: DependencyRow[]; dependency_status: string; is_dependency?: boolean}
+export type MatrixNode = {id:string; name:string; bytes:number; count:number; directory:boolean; relative:string;
+  modified_ns:number|null; share:number; path:string|null}
+export type MatrixView = {relative:string; generation:number; breadcrumbs:{relative:string; name:string}[]; nodes:MatrixNode[]}
+export type MatrixTarget = {scope:string; relative:string; generation:number; id:string}
 export type ResidueConfidence = 'high' | 'medium' | 'low'
 type ResiduePath = {path: string; owner?: string; evidence?: string; confidence: ResidueConfidence}
 export type Residues = {token: string; complete: boolean; review_only?: ResiduePath[]; notes: string[];
@@ -101,7 +110,11 @@ export type Calls = {
   scan_cancel: [WorkspaceCall, unknown];
   file_groups: [Scoped & {query?: string; risk?: string; category?: string; minimum?: number}, Group[]];
   file_rows: [Scoped & Pagination & {group?: string; minimum?: number; risk?: string; category?: string; sort?: string; descending?: boolean}, Page<FileRow>];
-  matrix: [WorkspaceCall & {scope?: string; relative: string}, {path: string; relative: string; parent: string; nodes: {id: string; name: string; bytes: number; directory: boolean; relative: string}[]}];
+  matrix: [WorkspaceCall & {scope?: string; relative: string}, MatrixView];
+  matrix_vault_preview: [MatrixTarget, VaultPreview];
+  matrix_exclude: [MatrixTarget, string[]];
+  matrix_exclusions: [undefined, string[]];
+  matrix_include: [{path:string}, string[]];
   duplicates: [WorkspaceCall & {scope?: string; minimum: number}, unknown]; duplicates_cancel: [WorkspaceCall, unknown];
   cleanup_preview: [WorkspaceCall & {tool?: Workspace; ids: string[] | FileSelection}, Preview];
   cleanup_execute: [{workspace: Workspace; token: string; confirm_medium: boolean}, Receipt];

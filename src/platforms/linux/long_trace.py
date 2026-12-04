@@ -17,6 +17,7 @@ import psutil
 
 from ...core.processes import matching_process
 from .long_trace_records import NativeRecords, export_mqsim, ingest_export as _ingest_export
+from .trace_features import QUEUE_TRACE_FILTER, QueueDepth, TraceFeatures
 
 
 _ACTIVE = ('starting', 'running', 'stopping')
@@ -208,7 +209,7 @@ class LongTraceService:
 
 def _collector_command(state):
     options = state['options']
-    command = ['/usr/sbin/blktrace', '-a', 'issue', '-o', '-',
+    command = ['/usr/sbin/blktrace', *QUEUE_TRACE_FILTER, '-o', '-',
                '-b', str(options['buffer_kib']), '-n', str(options['buffer_count'])]
     for device in state['devices']:
         command.extend(('-d', device))
@@ -219,7 +220,9 @@ def _collector_command(state):
 
 def _capture(path, state):
     directory = Path(state['directory'])
-    decoder = NativeRecords(pid=state['pid'])
+    depth = QueueDepth()
+    decoder = NativeRecords(pid=state['pid'], on_depth=depth.add)
+    features = TraceFeatures()
     target = poll()
     descriptor = None
     if state['pid'] is not None:
@@ -228,7 +231,12 @@ def _capture(path, state):
         matching_process((state['pid'], state['created']))
         descriptor = os.pidfd_open(state['pid'])
         target.register(descriptor)
-    device_stats = {number: state['device_stats'][node] for node, number in state['_device_numbers'].items()}
+    device_stats = {number: (node, state['device_stats'][node]) for node, number in state['_device_numbers'].items()}
+    def preview(finished=False):
+        return {**features.snapshot(), 'queue_depth': {
+            device_stats[number][0]: result for number, result in depth.snapshot(finished).items()
+            if number in device_stats}}
+
     stop_path = path.with_suffix('.stop')
     log_path = directory / 'collector.log'
     started = time.monotonic()
@@ -258,7 +266,7 @@ def _capture(path, state):
                             state['samples'].append({'elapsed_seconds': now - started,
                                                      **{name: state[name] for name in _METRICS}})
                             output.flush()
-                            state.update(updated_at=time.time(), _cutoff=decoder.cutoff)
+                            state.update(updated_at=time.time(), _cutoff=decoder.cutoff, features=preview())
                             _write_state(path, state)
                             next_report = now + 1
                         if stopping is None:
@@ -291,9 +299,10 @@ def _capture(path, state):
                             continue  # Drain the collector without consuming the disk reserve.
                         output.write(chunk)
                         state['bytes_written'] += len(chunk)
-                        for _, _, number, _, size, read in decoder.feed(chunk):
-                            stats = device_stats.get(number)
-                            if stats is not None:
+                        for _, stamp, number, sector, size, read in decoder.feed(chunk):
+                            if number in device_stats:
+                                node, stats = device_stats[number]
+                                features.add(stamp, node, sector, size // 512, read)
                                 count, size_key = ('read_count', 'read_bytes') if read else ('write_count', 'write_bytes')
                                 stats[count] += 1
                                 stats[size_key] += size
@@ -315,7 +324,8 @@ def _capture(path, state):
     finally:
         if descriptor is not None:
             os.close(descriptor)
-    state.update(_cutoff=decoder.cutoff, dropped=sum(map(int, re.findall(r'(\d+) .*dropped events', log))))
+    state.update(_cutoff=decoder.cutoff, features=preview(finished=True),
+                 dropped=sum(map(int, re.findall(r'(\d+) .*dropped events', log))))
     if (result and not (state['reason'] and result in (-signal.SIGINT, 128 + signal.SIGINT))) or decoder.pending or re.search(r'(?:BLKTRACESETUP|BLKTRACESTART|\b(?:read|write|poll) failed)', log):
         raise ValueError(log.strip()[-900:] or '采集未能完整停止')
     if state['reason'] is None:

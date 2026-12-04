@@ -103,7 +103,7 @@ if __name__ == '__main__':
     parser.add_argument('--settings-dir', type=Path)
     parser.add_argument('--host-pid', type=int)
     parser.add_argument('--demo-workload', type=Path)
-    parser.add_argument('--scan-worker', nargs=3)
+    parser.add_argument('--scan-worker', nargs=4)
     parser.add_argument('--long-trace-worker', nargs=2)
     parser.add_argument('--duration', type=float, default=120)
     args = parser.parse_args()
@@ -117,8 +117,8 @@ if __name__ == '__main__':
         run_worker(*args.long_trace_worker)
     elif args.scan_worker:
         from src.core.system_scan import run_worker
-        root, target, minimum = args.scan_worker
-        run_worker(root, target, int(minimum))
+        root, target, minimum, exclusions = args.scan_worker
+        run_worker(root, target, int(minimum), exclusions)
     elif args.demo_workload:
         # The workload is a separate instance of the same bundled program.
         run_workload(args.demo_workload, args.duration)

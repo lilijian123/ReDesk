@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { TraceFeaturesCard } from '../components/TraceFeaturesCard'
 import { ErrorNotice, Panel, useOperation } from '../components/ui'
 import type { Selected } from '../lib/contracts'
 import { desktop, exportTrace, pickTraceFile } from '../lib/tauri'
@@ -53,6 +54,9 @@ export function BlockTrace({process}: {process:Selected}) {
           : needsFile ? {path,whole_device:mode==='device'} : {}
         await desktop('block_trace',{key:process.key,enabled,...options})
       })}>{capture?.active?'停止采集':'开始采集'}</button>
+    </div>
+    <TraceFeaturesCard features={capture?.features}/>
+    <div className="row">
       <select aria-label="导出设备" value={current} onChange={(event)=>setDevice(event.target.value)} disabled={!choices.length}>
         {!choices.length && <option value="">等待采集结果</option>}
         {choices.map((id)=><option key={id} value={id}>{id} · {capture?.devices[id]} 条</option>)}

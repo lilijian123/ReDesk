@@ -14,7 +14,7 @@ from .settings import DesktopSettings
 from .files import FileService
 from .resources import AppService, ProcessService
 from .process_control import ProcessControl
-from .directory_governance import DirectoryService
+from .directory_governance import DirectoryService, _MATRIX
 from .dependencies import DependencyService
 from .python_environments import PythonEnvironmentService
 
@@ -98,8 +98,18 @@ class DesktopApi:
             workspace = arguments.pop('workspace', 'cleanup')
             if workspace not in self._file_workspaces:
                 raise ValueError('未知的文件工具')
+            if action == 'scan' and workspace == 'matrix':
+                arguments['exclude_paths'] = self._settings.matrix_exclusions()
             return getattr(self._file_workspaces[workspace], file_routes[action])(**arguments)
+        if action in ('matrix_vault_preview', 'matrix_exclude'):
+            path = self._file_workspaces['matrix'].matrix_target(**data)
+            if action == 'matrix_vault_preview':
+                return self._directories.preview([path], source=_MATRIX)
+            return self._settings.set_matrix_exclusion(path, True)
+        if action == 'matrix_include':
+            return self._settings.set_matrix_exclusion(data['path'], False)
         routes = {
+            'matrix_exclusions': self._settings.matrix_exclusions,
             'process_rows': self._processes.rows, 'process_icons': self._processes.icons,
             'process_stop': self._processes.stop,
             'process_trace': self._processes.trace, 'apps_scan': self._apps.scan,

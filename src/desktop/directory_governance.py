@@ -15,6 +15,7 @@ from ..core.linux_trash import move_trash_item, trash_destination, trash_info_pa
 from ..platforms import system
 
 _RESIDUE = object()  # Only the package service can supply this provenance.
+_MATRIX = object()  # Only a verified matrix node can supply this provenance.
 _WRITER_WINDOW = 60
 _WRITER_PATH_LIMIT = 256
 
@@ -319,7 +320,7 @@ class DirectoryService:
         raise ValueError('应用回收站与残留文件不在同卷或不可写' if residue else '没有可写且位于监测目录之外的同卷应用回收目录')
 
     def preview(self, paths, source='quota'):
-        if source not in ('quota', 'portable', _RESIDUE) or not isinstance(paths, list) or not paths or any(not isinstance(path, str) for path in paths):
+        if source not in ('quota', 'portable', _RESIDUE, _MATRIX) or not isinstance(paths, list) or not paths or any(not isinstance(path, str) for path in paths):
             raise ValueError('请选择需要回收的路径')
         with self._lock:
             chosen = [validate_cleanup_path(path) for path in paths]
@@ -347,7 +348,7 @@ class DirectoryService:
                     vault, top = self._vault_directory(path, residue=source is _RESIDUE), None
                 entries.append(dict(original=str(path), bytes=size, manifest=manifest, vault_root=str(vault),
                                     trash_top=str(top) if top else None, freedesktop=freedesktop,
-                                    source='residue' if source is _RESIDUE else source))
+                                    source='residue' if source is _RESIDUE else 'matrix' if source is _MATRIX else source))
                 notes.extend(dict(name=item.name, risk=item.risk, reason=item.reason) for item in analysis.items)
             token = secrets.token_urlsafe(24)
             if source is _RESIDUE:

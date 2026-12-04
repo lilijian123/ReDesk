@@ -92,7 +92,7 @@ class BatchAnalysis:
         return self.snapshot.files.values()
 
 
-def scan_batch(roots, cancel=None, progress=None, *, minimum_bytes=0):
+def scan_batch(roots, cancel=None, progress=None, *, minimum_bytes=0, exclude_paths=()):
     start = time.monotonic()
     cancel = cancel if cancel is not None else threading.Event()
     normalized = {}
@@ -111,11 +111,12 @@ def scan_batch(roots, cancel=None, progress=None, *, minimum_bytes=0):
     def scan(root, callback):
         if cancel.is_set():
             return None
+        excludes = frozenset(path for path in exclude_paths if path.is_relative_to(root))
         if sys.platform == 'linux' and root.is_relative_to('/usr'):
             from .system_scan import scan_system_directory
-            return asyncio.run(scan_system_directory(root, cancel, callback, minimum_bytes))
+            return asyncio.run(scan_system_directory(root, cancel, callback, minimum_bytes, excludes))
         return scan_directory(root, cancel=cancel, progress=callback, minimum_bytes=minimum_bytes,
-                              workers=3 if sys.platform == 'linux' else 1)
+                              exclude_paths=excludes, workers=3 if sys.platform == 'linux' else 1)
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         jobs = {}

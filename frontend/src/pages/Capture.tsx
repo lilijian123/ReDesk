@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { TraceFeaturesCard } from '../components/TraceFeaturesCard'
 import { ErrorNotice, useDesktop, useOperation } from '../components/ui'
 import type { DesktopState, Key, ProcessRow } from '../lib/contracts'
 import { formatBytes } from '../lib/format'
@@ -205,6 +206,7 @@ export function CapturePage() {
       </div>
       <ErrorNotice error={error || session?.error}/>
       <p className="muted">转换可在后台运行，可切走再回来查看进度。</p>
+      <TraceFeaturesCard features={session?.features}/>
       <div className="capture-exports">
         <div className="capture-export">
           <div><h3>原始采集文件</h3><p>{formatBytes(session?.bytes_written)} · {(session?.devices ?? devices).join('、') || '待选择设备'}</p></div>

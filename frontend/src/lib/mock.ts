@@ -1,8 +1,18 @@
-import type { Action, Boot, Dependency, DesktopState, FileRow, FileState, Key, LimitRule, LimitRuleDraft, LongTraceSession, Preview, Receipt, Residues, Root, Transport, VaultPreview, Workspace } from './contracts'
+import type { Action, Boot, Dependency, DesktopState, FileRow, FileState, Key, LimitRule, LimitRuleDraft, MatrixTarget, LongTraceSession, Preview, Receipt, Residues, Root, TraceFeatures, Transport, VaultPreview, Workspace } from './contracts'
 
 const sample: FileRow = {id:'demo-log', name:'sample.log', path:'/home/demo/Downloads/sample.log', bytes:16384, risk:'low', reason:'演示日志', readonly:false, group:'logs'}
 const key: Key = [4242, 1700000000]
 const captureFreeBytes = 18*1024**3
+function demoFeatures(reads:number,writes:number):TraceFeatures {
+  return {reads,writes,sizes:[reads,writes,0,0],queue_depth:{'8:0':{
+    basis:'D',window_seconds:1,avg_qd:1.25,max_qd:3,matched:reads+writes,
+    unmatched_starts:0,unmatched_completions:0,late_events:0,
+    windows:[{seconds:0,avg_qd:1,max_qd:2},{seconds:1,avg_qd:1.5,max_qd:3}],
+  }},lba:[
+    {seconds:0,device:'8:0',sector:'128',read:true},
+    {seconds:1,device:'8:0',sector:'256',read:false},
+  ]}
+}
 const emptyFile = (): FileState => ({generation:0, busy:false, roots:[], status:'等待扫描', errors:[], duplicates:{busy:false, job:0, complete:false}})
 
 export function createMock(): Transport {
@@ -27,6 +37,16 @@ export function createMock(): Transport {
   boot.long_trace_min_free_mib = Number(storage?.getItem(reserveStorage) ?? boot.long_trace_min_free_mib)
   let rules: LimitRule[] = JSON.parse(storage?.getItem(ruleStorage) ?? '[]')
   let manualLimit: boolean | undefined
+  const exclusionStorage = 'redesk-preview-matrix-exclusions'
+  let matrixExclusions: string[] = JSON.parse(storage?.getItem(exclusionStorage)??'[]')
+  const matrixFolder = '/home/demo/Downloads/example'
+  const matrixFile = matrixFolder+'/sample.log'
+  function matrixPath(data:MatrixTarget) {
+    if (data.generation!==state.files.workspaces.matrix.generation) throw new Error('矩阵结果已更新，请重新选择')
+    if (data.id==='demo-folder' && data.relative==='demo-root') return matrixFolder
+    if (data.id==='demo-file' && data.relative==='demo-folder') return matrixFile
+    throw new Error('只能操作当前矩阵中的实际文件或子目录')
+  }
   function ruleState() {
     const processName = 'redesk-demo'
     const executable = '/usr/bin/redesk-demo'
@@ -79,6 +99,7 @@ export function createMock(): Transport {
           active.read_bytes=active.read_count*4096
           active.write_bytes=active.write_count*4096
           active.bytes_written=(active.read_count+active.write_count)*48
+          active.features=demoFeatures(active.read_count,active.write_count)
           active.free_bytes=captureFreeBytes-active.bytes_written
           if (active.free_bytes<=(active.options.min_free_bytes??0)) {
             Object.assign(active,{status:'stopped',reason:'low_disk',ended_at:Date.now()/1000})
@@ -132,7 +153,34 @@ export function createMock(): Transport {
       case 'file_rows': return pagination(results.filter((row) => row.path.includes(String(data.query ?? ''))
         && (!data.risk || data.risk===row.risk) && (!data.category || data.category==='cleanable')
         && (!data.group || data.group===row.group) && row.bytes>=Number(data.minimum??0)))
-      case 'matrix': return {relative:'',parent:'',path:'Downloads',nodes:results.map((row) => ({...row,directory:false,relative:''}))}
+      case 'matrix': {
+        const relative = String(data.relative??'')
+        const breadcrumbs = [{relative:'',name:'所有位置'}]
+        if (relative) breadcrumbs.push({relative:'demo-root',name:'Downloads'})
+        if (relative==='demo-folder') breadcrumbs.push({relative,name:'example'})
+        const catalogue: Record<string, {id:string;name:string;path:string|null;relative:string;directory:boolean}[]> = {
+          '': [{id:'demo-root',name:'Downloads',path:null,relative:'demo-root',directory:true}],
+          'demo-root': [{id:'demo-folder',name:'example',path:matrixFolder,relative:'demo-folder',directory:true}],
+          'demo-folder': [{id:'demo-file',name:'sample.log',path:matrixFile,relative:'',directory:false}],
+        }
+        const nodes = (catalogue[relative]??[]).filter((node)=>!node.path || (!matrixExclusions.includes(node.path)
+          && !state.directories.vault.some((item)=>item.original===node.path && item.status==='vaulted')))
+        return {relative,breadcrumbs,generation:file.generation,nodes:nodes.map((node)=>({
+          ...node,bytes:sample.bytes,count:1,share:1,modified_ns:1700000000000000000,
+        }))}
+      }
+      case 'matrix_vault_preview': return makeVaultPlan([matrixPath(data as MatrixTarget)])
+      case 'matrix_exclusions': return matrixExclusions
+      case 'matrix_exclude': {
+        const path = matrixPath(data as MatrixTarget)
+        matrixExclusions = [...new Set([...matrixExclusions,path])]
+        storage?.setItem(exclusionStorage, JSON.stringify(matrixExclusions))
+        return matrixExclusions
+      }
+      case 'matrix_include':
+        matrixExclusions = matrixExclusions.filter((path)=>path!==data.path)
+        storage?.setItem(exclusionStorage, JSON.stringify(matrixExclusions))
+        return matrixExclusions
       case 'duplicates': file.duplicates = {job:file.duplicates.job+1,complete:true,busy:false}; return file
       case 'cleanup_preview': {
         const selection = data.ids as string[] | {recommended?:boolean;groups?:string[]}
@@ -170,7 +218,8 @@ export function createMock(): Transport {
       }
       case 'block_trace': {
         const result = {active:Boolean(data.enabled),partial:false,stopping:false,count:1,status:data.enabled?'采集中':'采集完成',devices:{'8:0':1}}
-        if (state.memory.selected) state.memory.selected.block_trace = result
+        const features = data.enabled ? null : demoFeatures(1,1)
+        if (state.memory.selected) state.memory.selected.block_trace = {...result,features}
         return result
       }
       case 'apps_scan': state.apps.generation++; state.apps.stage = '扫描完成'; return state.apps

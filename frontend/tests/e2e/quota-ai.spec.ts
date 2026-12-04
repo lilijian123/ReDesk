@@ -41,6 +41,7 @@ test('AI cleanup advice opens an editable scan path and no recycle action', asyn
   await page.getByRole('button',{name:/核对清理目录/}).click()
   const suggested = page.getByLabel('建议目录')
   await expect(suggested).toHaveValue('/home/demo/Downloads')
+  await expect(page.getByRole('button',{name:'AI 解读 sample.log'})).toHaveCount(0)
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await suggested.fill('/home/demo')
   await expect(page.getByRole('button',{name:'开始扫描'})).toBeEnabled()

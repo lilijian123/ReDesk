@@ -46,6 +46,9 @@
 .scan-medium { background:#fff1d5;color:#794e13; }
 .scan-high { background:#fee7e4;color:#9b3029; }
 .scan-low { background:#dff1e8;color:#256243; }
+.matrix-menu { position:fixed;z-index:30;display:grid;gap:.35rem;padding:.45rem;width:14rem;
+  background:var(--panel);border:1px solid var(--line);border-radius:.4rem; }
+.matrix-menu button { text-align:left; }
 .scan-matrix { display:flex;flex-wrap:wrap;gap:.5rem; }
 .scan-matrix button { min-height:3.2rem; }
 @media(max-width:1040px) { .scan-results-grid { grid-template-columns:minmax(0,1fr); } }

@@ -9,15 +9,17 @@ import struct
 _MAGIC = 0x65617407
 _STRUCT = 'IIQQIIIIIHH'
 _BLOCK = 1024 * 1024
+_DEPTH_STAGES = {1: 'Q', 6: 'R', 7: 'D', 8: 'C', 12: 'I'}
 
 
 class NativeRecords:
-    def __init__(self, offset=0, pid=None):
+    def __init__(self, offset=0, pid=None, on_depth=None):
         self.offset = offset
         self.pending = b''
         self.header = None
         self.pid = pid
         self.cutoff = 0
+        self.on_depth = on_depth
 
     def feed(self, chunk):
         data = self.pending + chunk
@@ -40,9 +42,12 @@ class NativeRecords:
             self.offset += length
             # BLK_TA_ISSUE (7), with BLK_TC_READ or BLK_TC_WRITE in the upper bits.
             direction = (action >> 16) & 3
-            if ((action & 0xff) == 7 and not action & (1 << 29)
-                    and direction in (1, 2) and size and size % 512 == 0
-                    and (self.pid is None or (self.pid == pid and stamp <= self.cutoff))):
+            if action & (1 << 29) or direction not in (1, 2) or not size or size % 512:
+                continue
+            code = action & 0xff
+            if self.on_depth is not None and code in _DEPTH_STAGES:
+                self.on_depth(stamp, device, _DEPTH_STAGES[code], sector, size // 512, direction == 1)
+            if code == 7 and (self.pid is None or (self.pid == pid and stamp <= self.cutoff)):
                 yield self.offset, stamp, device, sector, size, direction == 1
         self.pending = data[cursor:]
 

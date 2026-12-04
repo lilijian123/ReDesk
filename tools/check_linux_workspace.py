@@ -60,6 +60,50 @@ class LinuxWorkspaceTests(TestCase):
             with patch('src.desktop.directory_governance._WRITER_WINDOW', 0):
                 self.assertEqual(directories.state()['roots'][0]['top_writers'], [])
 
+    def test_scan_exclusions_prune_nested_directories_and_files(self):
+        with TemporaryDirectory() as base:
+            root = Path(base)
+            hidden = root / 'excluded'
+            hidden.mkdir()
+            (hidden / 'inside.txt').write_text('hidden', encoding='utf-8')
+            skipped = root / 'excluded.txt'
+            skipped.write_text('hidden', encoding='utf-8')
+            keep = root / 'keep.txt'
+            keep.write_text('visible', encoding='utf-8')
+            batch = scan_batch([root], exclude_paths=(hidden, skipped))
+            self.assertEqual([record.path for record in batch.files.values()], [keep])
+            self.assertNotIn(hidden.name, batch.snapshots[0].directories)
+
+    def test_matrix_paths_are_bound_to_a_scan_and_report_breadcrumbs(self):
+        with TemporaryDirectory() as base:
+            root = Path(base)
+            folder = root / 'nested'
+            folder.mkdir()
+            file = folder / 'sample.log'
+            file.write_text('data', encoding='utf-8')
+            service = FileService(purpose='matrix')
+            try:
+                service.scan([str(root)])
+                deadline = time.monotonic() + 3
+                while service.state()['busy'] and time.monotonic() < deadline:
+                    time.sleep(.02)
+                overview = service.matrix()
+                root_node = overview['nodes'][0]
+                scoped = service.matrix(relative=root_node['relative'])
+                node = scoped['nodes'][0]
+                self.assertEqual((node['count'], node['share']), (1, 1))
+                self.assertGreater(node['modified_ns'], 0)
+                self.assertEqual(service.matrix_target('', scoped['relative'], node['id'],
+                                                       scoped['generation']), str(folder))
+                nested = service.matrix(relative=node['relative'])
+                self.assertEqual([crumb['name'] for crumb in nested['breadcrumbs']][-2:], [str(root), 'nested'])
+                with self.assertRaisesRegex(ValueError, '矩阵结果已更新'):
+                    service.matrix_target('', scoped['relative'], node['id'], scoped['generation'] - 1)
+                with self.assertRaisesRegex(ValueError, '实际文件或子目录'):
+                    service.matrix_target('', '', root_node['id'], overview['generation'])
+            finally:
+                service.shutdown()
+
     def test_parallel_records_and_model_migration_class(self):
         with TemporaryDirectory() as base:
             root = Path(base)

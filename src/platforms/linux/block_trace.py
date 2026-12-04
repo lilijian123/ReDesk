@@ -16,6 +16,8 @@ import time
 import psutil
 
 from ...core.processes import matching_process
+from .long_trace_records import NativeRecords
+from .trace_features import QUEUE_TRACE_FILTER, QueueDepth, TraceFeatures
 
 
 _EVENT = re.compile(
@@ -175,6 +177,8 @@ class BlockTrace:
         self.reads = 0
         self.devices = {}
         self.partial = False
+        self.features = None
+        self.queue_depth = {}
         self._stop = threading.Event()
         self._worker = threading.Thread(target=self._run, name='block-io-trace')
 
@@ -196,7 +200,7 @@ class BlockTrace:
                 'status': self.status, 'count': len(rows), 'partial': self.partial, 'path': self.path,
                 'whole_device': self.whole_device, 'dropped': self.dropped, 'reads': self.reads, 'writes': len(rows) - self.reads,
                 'devices': self.devices, 'capture_devices': self.capture_devices,
-                'attributed_threads': self.attributed_threads,
+                'attributed_threads': self.attributed_threads, 'features': self.features,
                 'events': [(stamp - origin, tid, device, str(sector), count, kind)
                            for stamp, tid, device, sector, count, kind in rows[-100:]]}
 
@@ -270,7 +274,11 @@ class BlockTrace:
         except (OSError, ValueError, psutil.Error, subprocess.SubprocessError) as error:
             self.status = '采集失败：' + str(error)[:500]
         finally:
-            self.reads = sum(row[5] == 'R' for row in self.rows)
+            features = TraceFeatures()
+            for stamp, _, device, sector, count, kind in self.rows:
+                features.add(stamp, device, sector, count, kind == 'R')
+            self.features = {**features.snapshot(), 'queue_depth': self.queue_depth}
+            self.reads = self.features['reads']
             self.devices = dict(Counter(row[2] for row in self.rows))
 
 
@@ -298,7 +306,7 @@ class BlockTrace:
             raise ValueError('没有发现可追踪的块设备，请添加目标设备上的文件')
         self.capture_devices = sorted(map(str, nodes))
         births = _thread_births(target.pid) if self.pid_devices else None
-        trace = ['/usr/sbin/blktrace', '-a', 'issue', '-o', '-', '-w', str(_DURATION)]
+        trace = ['/usr/sbin/blktrace', *QUEUE_TRACE_FILTER, '-o', '-', '-w', str(_DURATION)]
         for node in self.capture_devices:
             trace.extend(('-d', node))
         if os.geteuid() != 0:
@@ -358,7 +366,15 @@ class BlockTrace:
                 self.status = '采集已丢失事件，无法导出' if self.partial else '本次未观测到磁盘读写'
                 return
             data.seek(0)
-            decoded = subprocess.run(['/usr/bin/blkparse', '-i', '-', '-f', _BLKPARSE_FORMAT],
+            depth = QueueDepth()
+            decoder = NativeRecords(on_depth=depth.add)
+            while chunk := data.read(1024 * 1024):
+                for _ in decoder.feed(chunk):
+                    pass
+            self.queue_depth = {f'{device >> 20}:{device & ((1 << 20)-1)}': summary
+                                for device, summary in depth.snapshot(finished=True).items()}
+            data.seek(0)
+            decoded = subprocess.run(['/usr/bin/blkparse', '-i', '-', '-a', 'issue', '-f', _BLKPARSE_FORMAT],
                                      stdin=data, capture_output=True, text=True, errors='replace',
                                      timeout=15, env=environment)
             if decoded.returncode:

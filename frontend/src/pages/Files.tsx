@@ -10,6 +10,7 @@ import { formatBytes } from '../lib/format'
 import { desktop, pickFolder } from '../lib/tauri'
 import { PythonEnvironments } from './PythonEnvironments'
 import { DirectoryPanel } from './Directories'
+import { SpaceMatrix } from './SpaceMatrix'
 import { CleanupTable, ResultMetrics, ScanProgress, ScanSettings } from './CleanupLayout'
 import './cleanup.css'
 
@@ -24,6 +25,7 @@ function FileWorkspace({workspace, aiOnly = false, scanPath}: {workspace:Workspa
   const [roots,setRoots] = useState(()=>[...new Set([boot.home, ...current.roots].filter(Boolean))])
   const [included,setIncluded] = useState(scanPath ? [] : current.roots.length ? current.roots : boot.home ? [boot.home] : [])
   const [suggestedPath,setSuggestedPath] = useState(scanPath??'')
+  const [submittedPath,setSubmittedPath] = useState('')
   const scanRoots = [...new Set([...included,...(suggestedPath.trim() ? [suggestedPath.trim()] : [])])]
   const [scope,setScope] = useState('')
   const [group,setGroup] = useState('')
@@ -44,7 +46,9 @@ function FileWorkspace({workspace, aiOnly = false, scanPath}: {workspace:Workspa
   const filters = {query:search,category,risk,minimum:workspace==='large'||workspace==='duplicates'?minimum:0}
   const revision = [current.generation,current.duplicates.job,current.duplicates.complete]
   const running = current.busy || current.duplicates.busy
-  const enabled = current.generation>0 && !running
+  const [initialGeneration] = useState(current.generation)
+  const resultsMatchPath = !scanPath || (current.generation!==initialGeneration && suggestedPath.trim()===submittedPath)
+  const enabled = current.generation>0 && !running && resultsMatchPath
   const groups = useQuery({queryKey:['file-groups',params,revision,filters],
     enabled:enabled&&workspace!=='matrix',queryFn:()=>desktop('file_groups',{...params,...filters})})
   const activeGroup = groups.data?.find((value)=>value.id===group)
@@ -62,7 +66,7 @@ function FileWorkspace({workspace, aiOnly = false, scanPath}: {workspace:Workspa
     return run(async()=>setPreview(await desktop('cleanup_preview',{workspace,tool:workspace,ids})))
   }
   const onSortingChange: OnChangeFn<SortingState> = (update) => {setSorting(update);setPage(0)}
-  const shown = rows.data?.rows ?? []
+  const shown = resultsMatchPath ? rows.data?.rows ?? [] : []
   const available = shown.filter((row)=>!row.readonly)
   const allSelected = available.length > 0 && available.every((row)=>Object.hasOwn(chosen,row.id))
   function selectRows(items: FileRow[], checked: boolean) {
@@ -89,7 +93,7 @@ function FileWorkspace({workspace, aiOnly = false, scanPath}: {workspace:Workspa
     {id:'actions',header:'操作',cell:({row:{original}})=><button className="scan-icon" aria-label={'AI 解读 '+original.name}
       type="button" title="AI 解读" onClick={()=>setAi({...params,id:original.id})}><Info size={15}/></button>},
   ]
-  const candidates = groups.data ?? []
+  const candidates = resultsMatchPath ? groups.data ?? [] : []
   const summaryGroups = activeGroup ? [activeGroup] : candidates
   const totalBytes = summaryGroups.reduce((sum,item)=>sum+item.bytes,0)
   const recommendationBytes = candidates.filter((item)=>item.recommended).reduce((sum,item)=>sum+item.bytes,0)
@@ -116,6 +120,7 @@ function FileWorkspace({workspace, aiOnly = false, scanPath}: {workspace:Workspa
       })}
       start={()=>void run(async()=>{
         await desktop('scan',{workspace,roots:scanRoots,kind:'folder',minimum})
+        setSubmittedPath(suggestedPath.trim())
         changeFilters();setScope('');setRelative('');setMessage('')
       })}
       stop={()=>void run(async()=>{
@@ -139,13 +144,7 @@ function FileWorkspace({workspace, aiOnly = false, scanPath}: {workspace:Workspa
           <option value="">全部扫描位置</option>{current.roots.map((path)=><option key={path}>{path}</option>)}
         </select>
       </div>
-      {matrix.data ? <div className="stack">
-        <div className="row">{matrix.data.relative && <button onClick={()=>setRelative(matrix.data!.parent)}>返回上一级</button>}<strong>{matrix.data.path}</strong></div>
-        <div className="scan-matrix" aria-label="空间矩阵">{matrix.data.nodes.map((node,index)=>
-          <button key={node.id||index} title={node.name+' · '+formatBytes(node.bytes)} className="scan-ellipsis" disabled={!node.directory}
-            style={{flexGrow:Math.max(1,Math.min(50,node.bytes / Math.max(1,matrix.data!.nodes[0]?.bytes)*50))}}
-            onClick={()=>setRelative(node.relative)}>{node.name} · {formatBytes(node.bytes)}</button>)}</div>
-      </div> : <div className="scan-empty">{running?'正在扫描…':'暂无结果'}</div>}
+      <SpaceMatrix matrix={enabled?matrix.data:undefined} scope={scope} changeDirectory={setRelative} running={running}/>
     </section> : <>
       <div className="scan-results-grid">
         <section className="scan-card scan-results">
