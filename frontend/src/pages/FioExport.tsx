@@ -10,6 +10,7 @@ export function FioExport({session}: {session:LongTraceSession}) {
   const [device,setDevice] = useState(session.devices[0]??'')
   const [directory,setDirectory] = useState('')
   const [saved,setSaved] = useState('')
+  const [cancelled,setCancelled] = useState(false)
   const {run,busy,error} = useOperation()
   const profile = useQuery({queryKey:['long-trace-fio',session.id,device],enabled:open&&!!device,
     queryFn:()=>desktop('long_trace_fio_profile',{id:session.id,device})})
@@ -17,12 +18,14 @@ export function FioExport({session}: {session:LongTraceSession}) {
 
   return <div className="capture-export">
     <button disabled={session.status!=='stopped'||!!session.dropped||!session.bytes_written||!session.devices.length}
-      onClick={()=>setOpen(true)}>导出 fio 配置</button>
+      onClick={()=>{setCancelled(false);setOpen(true)}}>导出 fio 配置</button>
     {saved && <p role="status" className="capture-path">{saved}</p>}
     {open && <Confirm title="fio 工作负载画像" confirm="保存 .fio" close={()=>setOpen(false)} busy={busy}
       confirmDisabled={!data||!directory} onConfirm={()=>void run(async()=>{
+        setCancelled(false)
         const path = await exportFio(session.id,device,directory)
         if (path) {setSaved('已保存 '+path);setOpen(false)}
+        else setCancelled(true)
       })}>
       <label className="row">采集设备 <select aria-label="fio 采集设备" value={device} disabled={busy}
         onChange={(event)=>setDevice(event.target.value)}>
@@ -50,6 +53,7 @@ export function FioExport({session}: {session:LongTraceSession}) {
         <span className="capture-path" title={directory}>{directory||'尚未选择'}</span>
       </div>
       <p className="muted">以后手动运行 fio 时，会在所选目录创建并使用独立测试文件，正常结束后删除该文件。</p>
+      {cancelled && <p role="status">已取消保存，未写入文件。</p>}
       <ErrorNotice error={profile.error||error}/>
     </Confirm>}
   </div>

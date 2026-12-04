@@ -94,17 +94,23 @@ async fn save_export(
     let selected = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
         .await
         .map_err(|error| error.to_string())?;
-    let Some(selected) = selected else {
+    let path = selected
+        .map(|selected| selected.into_path().map_err(|error| error.to_string()))
+        .transpose()?;
+    write_export(path, contents)
+}
+
+fn write_export(path: Option<PathBuf>, contents: &str) -> Result<Option<PathBuf>, String> {
+    let Some(path) = path else {
         return Ok(None);
     };
-    let path = selected.into_path().map_err(|error| error.to_string())?;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| format!("无法打开导出文件：{error}"))?;
     file.write_all(contents.as_bytes())
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| format!("无法写入导出文件：{error}"))?;
     Ok(Some(path))
 }
 
@@ -223,4 +229,22 @@ fn main() {
                 });
             }
         });
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::write_export;
+
+    #[test]
+    fn cancelling_save_has_no_output_path() {
+        assert_eq!(write_export(None, "fio").unwrap(), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn saving_to_a_read_only_filesystem_reports_the_error() {
+        let path = std::path::PathBuf::from("/sys/redesk-export-test.fio");
+        let error = write_export(Some(path), "fio").unwrap_err();
+        assert!(error.starts_with("无法打开导出文件："), "{error}");
+    }
 }

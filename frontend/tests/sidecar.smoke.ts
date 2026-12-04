@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline'
 import { once } from 'node:events'
 import type { ChildProcess } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
+import type { Transport } from '../src/lib/contracts.ts'
 
 const [program, ...parameters] = process.argv.slice(2)
 if (!program) throw new Error('Provide a Linux sidecar binary or a Python command with entry.py.')
@@ -45,11 +46,34 @@ async function data(action:string,payload:object={}) {
   assert.equal(reply.ok,true,reply.error)
   return reply.data
 }
+const desktop: Transport = (action, ...args) => data(action, args[0])
 
 try {
   const boot = await data('bootstrap')
   assert.equal(boot.platform,'Linux')
   assert.equal(boot.has_key,false)
+  assert.equal((await desktop('settings_save',{long_trace_min_free_mib:3072})).long_trace_min_free_mib,3072)
+  assert.equal((await desktop('bootstrap')).long_trace_min_free_mib,3072)
+  assert.equal(await desktop('cleanup_directory_check',{path:scan}),scan)
+  assert.equal((await desktop('ai_cancel')).busy,false)
+
+  const draft = {name:'Smoke rule', dimension:'name', value:'redesk-smoke-target', limits:{cpu_weight:50}} as const
+  const rule = await desktop('process_limit_rule_save', draft)
+  assert.equal(rule.dimension,draft.dimension)
+  assert.equal(rule.limits.cpu_weight,50)
+  const updated = await desktop('process_limit_rule_save',{...draft,id:rule.id,limits:{cpu_weight:80}})
+  assert.equal(updated.id,rule.id)
+  assert.deepEqual(await desktop('process_limit_rules'),[updated])
+  assert.equal(await desktop('process_limit_rule_delete',{id:rule.id}),null)
+  assert.deepEqual(await desktop('process_limit_rules'),[])
+
+  const guard = {enabled:false,threshold:9,low_priority:['worker'],allowlist:['systemd']}
+  assert.deepEqual(await desktop('pressure_guard_save',guard),guard)
+  assert.deepEqual((await desktop('state')).control.pressure_guard?.config,guard)
+  assert.equal(await desktop('pressure_guard_restore'),null)
+  assert.equal(await desktop('deps_residues'),null)
+  assert.deepEqual(await desktop('directory_growth'),{events:[],error:''})
+  assert.match((await call('directory_growth_preview',{event_id:'unknown',path})).error,/已失效/)
 
   async function scanWorkspace(workspace:string) {
     await data('scan',{workspace,roots:[scan],kind:'folder',minimum:1})
@@ -66,6 +90,11 @@ try {
   }
 
   await scanWorkspace('cleanup')
+  const pressure = (await desktop('state')).memory.pressure
+  if (pressure?.memory) {
+    assert.equal(typeof pressure.memory.some,'number')
+    assert.equal(typeof pressure.memory.full,'number')
+  }
   const files = await data('file_rows',{workspace:'cleanup'})
   assert.equal(files.rows.length,1, JSON.stringify(await data('state')))
   const preview = await data('cleanup_preview',{workspace:'cleanup',tool:'cleanup',ids:[files.rows[0].id]})
@@ -78,7 +107,17 @@ try {
   assert.equal((await call('cleanup_execute',{workspace:'cleanup',token:preview.token})).ok,false)
 
   await scanWorkspace('matrix')
-  assert.ok((await data('matrix',{workspace:'matrix',scope:'',relative:''})).nodes.length)
+  const overview = await desktop('matrix',{workspace:'matrix',scope:'',relative:''})
+  const relative = overview.nodes[0].relative
+  const {nodes,generation,breadcrumbs} = await desktop('matrix',{workspace:'matrix',scope:'',relative})
+  assert.equal(breadcrumbs.at(-1)?.relative,relative)
+  const node = nodes[0]
+  const target = {scope:'',relative,generation,id:node.id}
+  assert.equal(node.path,join(scan,'__pycache__'))
+  assert.equal((await desktop('matrix_vault_preview',target)).files[0].path,node.path)
+  assert.deepEqual(await desktop('matrix_exclude',target),[node.path])
+  assert.deepEqual(await desktop('matrix_exclusions'),[node.path])
+  assert.deepEqual(await desktop('matrix_include',{path:node.path}),[])
   await scanWorkspace('duplicates')
   await data('duplicates',{workspace:'duplicates',scope:'',minimum:1})
   await data('scan',{workspace:'cleanup',roots:['/usr/share/dpkg'],kind:'folder'})
@@ -134,7 +173,14 @@ try {
     directory:output,raw_path:rawPath,_device_numbers:{'/dev/sda':8<<20},export:{status:'idle'},
   }))
   assert.equal((await data('state')).long_trace.sessions[0].id,sessionId)
-  await data('long_trace_convert',{id:sessionId})
+  assert.equal((await desktop('long_trace_stop',{id:sessionId})).sessions[0].status,'stopped')
+  const fioTarget = {id:sessionId,device:'/dev/sda'}
+  const profile = await desktop('long_trace_fio_profile',fioTarget)
+  assert.equal(profile.device,fioTarget.device)
+  assert.equal(profile.requests,1)
+  assert.equal(profile.rw,'randread')
+  assert.match(await desktop('long_trace_fio_text',{...fioTarget,directory:output}),/^rw=randread$/m)
+  assert.equal((await desktop('long_trace_convert',{id:sessionId})).sessions[0].id,sessionId)
   for(let attempt=0;attempt<400;attempt++) {
     const conversion=(await data('state')).long_trace.sessions[0].export
     if(conversion.status==='done') {
@@ -183,7 +229,7 @@ try {
   await data('_stop_sidecar')
   child.stdin.end()
   assert.deepEqual(await exited,[0,null])
-  console.log('Linux sidecar passed: bootstrap, scan, stale file rejection, one-use preview, detached MQSim conversion, typed purge, PID/SIGTERM boundary, demo lifecycle, shutdown.')
+  console.log('Linux sidecar passed: bootstrap, rules, pressure guard, residue and growth requests, scan and matrix exclusions, fio export, detached MQSim conversion, PID/SIGTERM boundary, demo lifecycle, state events and shutdown.')
 } finally {
   if (iconTarget?.exitCode===null && iconTarget.signalCode===null) iconTarget.kill()
   if (signalTarget?.exitCode===null && signalTarget.signalCode===null) signalTarget.kill()

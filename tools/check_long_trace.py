@@ -1,7 +1,9 @@
 """Check lossless native framing and chronologically ordered MQSim export."""
 from pathlib import Path
+from shutil import which
 import sqlite3
 import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -77,7 +79,8 @@ def test_queue_depth_weights_time_and_uses_one_start_stage_per_device():
 
 def test_fio_profile_filters_device_and_orders_requests():
     with tempfile.TemporaryDirectory() as tmp:
-        directory = Path(tmp)
+        directory = Path(tmp) / 'fio workspace'
+        directory.mkdir()
         raw = directory / 'capture.blktrace'
         device = 8 << 20
         raw.write_bytes(b''.join(record(stamp, sector, direction, number, stage=stage)
@@ -96,6 +99,15 @@ def test_fio_profile_filters_device_and_orders_requests():
         assert 'rw=randrw\n' in config and 'rwmixread=67\n' in config
         assert 'percentage_random=50\n' in config and 'iodepth=2\n' in config
         assert 'bssplit=4096/100\n' in config and 'directory='+str(directory) in config
+
+        fio = which('fio')
+        if fio:
+            job = directory / 'workload.fio'
+            job.write_text(config, encoding='utf-8')
+            subprocess.run([fio, '--parse-only', str(job)], check=True, timeout=20)
+            print('fio --parse-only: OK')
+        else:
+            print('fio --parse-only: skipped (fio not installed)')
 
         filtered = extract_fio_profile(raw, device, pid=42, cutoff=20)
         assert filtered['requests'] == 2 and filtered['sequential_percent'] == 100

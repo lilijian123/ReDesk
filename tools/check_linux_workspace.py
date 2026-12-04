@@ -67,8 +67,10 @@ class LinuxWorkspaceTests(TestCase):
         rows = [SimpleNamespace(key=(pid, 100.), name=name, rss=size * 1024**2) for pid,name,size in (
             (5, 'first', 900), (8, 'blocked', 900), (9, 'unlisted', 900), (10, 'second', 800),
             (11, 'first', 200), (12, 'first', 300))]
+        guard.update(rows, {'memory': {'some': 9.99, 'full': 9.99}})
+        backend.pressure_apply.assert_not_called()
         for _ in range(3):
-            guard.update(rows, {'memory': {'some': 20}})
+            guard.update(rows, {'memory': {'some': 10}})
         backend.pressure_apply.assert_called_once()
         self.assertEqual(guard.state()['active']['key'], (12, 100.))
         guard.restore(manual=True)
@@ -78,8 +80,10 @@ class LinuxWorkspaceTests(TestCase):
             guard.update(rows, {'memory': {'some': 1}})
         guard.update(rows, {'memory': {'some': 20}})
         self.assertEqual(backend.pressure_apply.call_count, 2)
-        for _ in range(5):
-            guard.update(rows, {'memory': {'some': 1}})
+        for _ in range(4):
+            guard.update(rows, {'memory': {'some': 5}})
+        self.assertIsNotNone(guard.state()['active'])
+        guard.update(rows, {'memory': {'some': 5}})
         self.assertIsNone(guard.state()['active'])
         self.assertEqual(backend.pressure_restore.call_count, 2)
 
@@ -126,6 +130,8 @@ class LinuxWorkspaceTests(TestCase):
             rebound = ledger.observe('root', lower, burst, burst.total_bytes, 105, {})
             self.assertEqual(rebound['growth_bytes'], 520 * 1024**2)
             self.assertEqual(rebound['files'][0]['growth_bytes'], 520 * 1024**2)
+            stale = snapshot(200, 1200)
+            self.assertIsNone(ledger.observe('root', burst, stale, stale.total_bytes, 200, {}))
 
     def test_ai_suggestions_are_bound_to_the_analyzed_target(self):
         text, actions = structured_answer(

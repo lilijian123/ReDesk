@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
-import { unwrap } from '../src/lib/tauri'
-import { createMock } from '../src/lib/mock'
+import { invoke } from '@tauri-apps/api/core'
+import { desktop, exportFio, unwrap } from '../src/lib/tauri'
 import { usePreferences } from '../src/lib/store'
 import { formatAiReply, formatBytes } from '../src/lib/format'
+
+vi.mock('@tauri-apps/api/core', () => ({invoke:vi.fn(),isTauri:()=>true}))
 
 describe('React desktop', () => {
   it('normalizes the IPC reply', () => {
@@ -22,28 +24,21 @@ describe('React desktop', () => {
     expect(formatAiReply('一\n二\n三\n四')).toBe('一\n二\n三')
     expect(Array.from(formatAiReply('😀'.repeat(181)))).toHaveLength(180)
   })
-  it('stops a mock capture when the output disk reaches its reserve', async () => {
-    vi.useFakeTimers()
-    try {
-      const mock = createMock()
-      const min_free_bytes = 18*1024**3-1
-      await mock('long_trace_start', {pid:null,created:null,devices:['/dev/sda'],directory:'/tmp',
-        options:{stop_on_close:false,stop_on_target_exit:false,min_free_bytes}})
-      vi.advanceTimersByTime(1000)
-      const state = await mock('state')
-      expect(state.long_trace.sessions[0]).toMatchObject({status:'stopped',reason:'low_disk'})
-    } finally {
-      vi.useRealTimers()
-    }
+  it('passes the action and payload through the native bridge', async () => {
+    const payload = {id:'session',device:'/dev/sda'}
+    vi.mocked(invoke).mockResolvedValueOnce({ok:false,error:'请选择该采集会话中的块设备'})
+    await expect(desktop('long_trace_fio_profile',payload)).rejects.toThrow('请选择该采集会话中的块设备')
+    expect(invoke).toHaveBeenLastCalledWith('desktop_call',{action:'long_trace_fio_profile',payload})
+
+    vi.mocked(invoke).mockResolvedValueOnce({ok:true,data:[]})
+    await expect(desktop('process_limit_rules')).resolves.toEqual([])
+    expect(invoke).toHaveBeenLastCalledWith('desktop_call',{action:'process_limit_rules',payload:{}})
   })
-  it('requires a scan and a single-use cleanup preview', async () => {
-    const mock = createMock()
-    const input = {workspace:'cleanup' as const, ids:['demo-log']}
-    await expect(mock('cleanup_preview', input)).rejects.toThrow()
-    await mock('scan', {workspace:'cleanup', roots:['/home/demo/Downloads'], kind:'folder'})
-    const preview = await mock('cleanup_preview', input)
-    await mock('cleanup_execute', {workspace:'cleanup', token:preview.token, confirm_medium:false})
-    await expect(mock('cleanup_execute', {workspace:'cleanup', token:preview.token, confirm_medium:false})).rejects.toThrow()
-    expect(await mock('reports', {workspace:'cleanup'})).toHaveLength(1)
+
+  it('preserves native fio export cancellation', async () => {
+    const args = {id:'session',device:'/dev/sda',directory:'/tmp'}
+    vi.mocked(invoke).mockResolvedValueOnce(null)
+    await expect(exportFio(args.id,args.device,args.directory)).resolves.toBeNull()
+    expect(invoke).toHaveBeenLastCalledWith('export_fio',args)
   })
 })

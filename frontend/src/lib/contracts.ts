@@ -124,17 +124,17 @@ export type Calls = {
   process_select: [{key: Key}, Selected];
   process_stop: [{key: Key; confirmed: true}, {message: string; exited: boolean}];
   process_trace: [{enabled: boolean}, unknown];
-  process_limit_apply: [ProcessLimits & {key: Key; confirmed: true}, unknown];
+  process_limit_apply: [ProcessLimits & {key: Key; confirmed: true}, DesktopState['control']];
   pressure_guard_save: [PressureGuardConfig, PressureGuardConfig];
   pressure_guard_restore: [undefined, null];
   process_limit_rules: [undefined, LimitRule[]];
   process_limit_rule_save: [LimitRuleDraft, LimitRule];
   process_limit_rule_delete: [{id: string}, null];
-  process_limit_clear: [{key: Key; confirmed: true}, unknown];
+  process_limit_clear: [{key: Key; confirmed: true}, DesktopState['control']];
   long_trace_devices: [{key?:Key}, {path:string; label:string; suggested:boolean}[]];
   long_trace_start: [{pid:number|null; created:number|null; devices:string[]; directory:string; options:LongTraceOptions}, LongTraceState];
-  long_trace_stop: [{id:string}, unknown];
-  long_trace_convert: [{id:string}, unknown];
+  long_trace_stop: [{id:string}, LongTraceState];
+  long_trace_convert: [{id:string}, LongTraceState];
   long_trace_fio_profile: [{id:string; device:string}, FioProfile];
   long_trace_fio_text: [{id:string; device:string; directory:string}, string];
   long_trace_open: [{id:string; kind:'raw'|'mqsim'}, {path:string}];
@@ -177,9 +177,9 @@ export type Calls = {
     Omit<Boot, 'platform' | 'home' | 'app_sources'>];
   settings_clear_key: [undefined, Omit<Boot, 'platform' | 'home' | 'app_sources'>];
   cleanup_directory_check: [{path:string}, string];
-  ai: [{mode: 'analyze' | 'predict' | 'cleanup'; file?: FileAi}, unknown];
+  ai: [{mode: 'analyze' | 'predict' | 'cleanup'; file?: FileAi}, DesktopState['ai']];
   ai_request: [{request: number}, {messages: {role: string; content: string}[]}];
-  ai_cancel: [undefined, unknown];
+  ai_cancel: [undefined, DesktopState['ai']];
   demo: [{enabled: boolean}, unknown];
 }
 export type Action = keyof Calls

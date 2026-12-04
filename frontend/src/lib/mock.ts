@@ -163,7 +163,7 @@ export function createMock(): Transport {
             rows:session.read_count+session.write_count,path,paths:[path],error:null}
         }
         if (action==='long_trace_open') return {path:session.directory}
-        return session
+        return state.long_trace
       }
       case 'scan':
         file.roots = data.roots as string[]
