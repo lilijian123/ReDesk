@@ -11,7 +11,7 @@ import psutil
 from ..core.processes import matching_process
 from ..core.process_analysis import AnalysisHistory, sample_analysis
 from .resources import _key, _json, _report_json
-from .pressure_guard import PressureGuard
+from .pressure_guard import PressureGuard, guard_config
 
 
 def normalize_limits(cpu_cores=None, memory_bytes=None, hard_memory=False, device=None,
@@ -62,16 +62,32 @@ def match_rule(row, rules):
 
 class ProcessControl:
     def __init__(self, backend=None, protected_pids=(), pressure_config=None):
+        self._native = False
         if backend is None:
             if sys.platform == 'win32':
                 from ..platforms.windows.control import Controller
+                backend = Controller()
             else:
                 from ..platforms.linux.control import Controller
-            backend = Controller()
+                from ..platforms.linux.native_monitor import available
+                if available():
+                    from ..platforms.linux.native_control import NativeController
+                    backend = NativeController()
+                    self._native = True
+                else:
+                    backend = Controller()
         self._backend = backend
         self._protected_pids = frozenset((*protected_pids, os.getpid(), 4 if sys.platform == 'win32' else 1))
         self._pressure_guard = (PressureGuard(backend, self._protected_pids, pressure_config)
-                                if sys.platform.startswith('linux') else None)
+                                if sys.platform.startswith('linux') and not self._native else None)
+        self._native_pressure = None
+        self._native_error = ''
+        self._native_sampler = None
+        if self._native:
+            from ..platforms.linux.native_process import NativeProcessMonitor
+            self._native_sampler = NativeProcessMonitor()
+            self._native_pressure = backend.configure_pressure(
+                pressure_config if pressure_config is not None else guard_config(), self._protected_pids)
         self._lock = threading.RLock()
         self._closed = threading.Event()
         self._managed, self._histories = {}, {}
@@ -82,23 +98,66 @@ class ProcessControl:
 
     def state(self):
         with self._lock:
-            return _json({'capabilities': {**self._backend.capabilities(), 'logical_cpus': os.cpu_count() or 1},
+            try:
+                capabilities = self._backend.capabilities()
+            except (OSError, ValueError) as error:
+                if not self._native:
+                    raise
+                capabilities = {'platform': 'Linux', 'cpu': False, 'memory': False,
+                                'memory_soft': False, 'io': False, 'reason': str(error)}
+            pressure = self._native_pressure if self._native else (
+                self._pressure_guard.state() if self._pressure_guard else None)
+            if self._native_error:
+                pressure = {**pressure, 'message': self._native_error}
+            return _json({'capabilities': {**capabilities, 'logical_cpus': os.cpu_count() or 1},
                           'managed': list(self._managed.values()), 'events': list(self._events),
-                          'pressure_guard': self._pressure_guard.state() if self._pressure_guard else None})
+                          'pressure_guard': pressure})
+
+    def refresh(self, rows, rules, sample):
+        if not self._native:
+            self.apply_rules(rows, rules)
+            self.update_pressure(rows, sample)
+            return
+        with self._lock:
+            if self._closed.is_set():
+                return
+            if (not rules and not any(item['rule'] for item in self._managed.values())
+                    and not self._native_pressure['config']['enabled']
+                    and self._native_pressure['active'] is None and not self._native_error):
+                return
+            try:
+                result = self._backend.refresh(rows, rules, sample)
+                self._record_changes(result['changes'])
+                self._native_pressure = result['pressure_guard']
+                self._native_error = ''
+            except (OSError, ValueError) as error:
+                self._native_error = str(error)
 
     def update_pressure(self, rows, sample):
         with self._lock:
-            if self._pressure_guard is not None and not self._closed.is_set():
+            if self._closed.is_set():
+                return
+            if self._native:
+                self._native_pressure = self._backend.update_pressure(rows, sample)
+            elif self._pressure_guard is not None:
                 self._pressure_guard.update(rows, sample)
 
     def configure_pressure(self, config):
         with self._lock:
+            if self._native:
+                self._native_pressure = self._backend.configure_pressure(config, self._protected_pids)
+                self._native_error = ''
+                return
             if self._pressure_guard is None:
                 raise ValueError('压力护栏仅支持 Linux')
             self._pressure_guard.configure(config)
 
     def restore_pressure(self):
         with self._lock:
+            if self._native:
+                self._native_pressure = self._backend.restore_pressure()
+                self._native_error = ''
+                return
             if self._pressure_guard is None:
                 raise ValueError('压力护栏仅支持 Linux')
             self._pressure_guard.restore(manual=True)
@@ -119,27 +178,49 @@ class ProcessControl:
     def _apply(self, key, limits, rule=None):
         with self._lock:
             if self._closed.is_set(): raise ValueError('管控服务已关闭')
-            matching_process(key)
-            if self._pressure_guard is not None:
-                self._pressure_guard.restore_for(key)
+            if not self._native:
+                matching_process(key)
+                if self._pressure_guard is not None:
+                    self._pressure_guard.restore_for(key)
             backend_limits = {name: value for name, value in limits.items()
                               if name not in ('cpu_weight', 'memory_high', 'memory_max') or value is not None}
             native = self._backend.apply(key, **backend_limits)
-            stamp = time.time()
-            previous = self._managed.get(key)
-            self._managed[key] = {'key': key, 'active': True, 'limits': limits, 'native': native,
-                                  'applied_at': stamp, 'cleared_at': None, 'error': '', 'rule': rule,
-                                  'report': previous['report'] if previous else None,
-                                  'report_time_offset': previous.get('report_time_offset') if previous else None,
-                                  'controlled_memory': previous['controlled_memory'] if previous else []}
-            self._managed[key]['controlled_io'] = previous.get('controlled_io', {}) if previous else {}
-            self._histories.setdefault(key, AnalysisHistory())
-            self._events.append({'key': key, 'action': 'modify' if previous and previous['active'] else 'apply',
-                                 'timestamp': stamp, 'limits': limits, 'rule': rule})
+            if self._native:
+                self._native_pressure, native = native['pressure_guard'], native['native']
+            self._record_apply(key, limits, native, rule)
+
+    def _record_apply(self, key, limits, native, rule):
+        stamp = time.time()
+        previous = self._managed.get(key)
+        self._managed[key] = {'key': key, 'active': True, 'limits': limits, 'native': native,
+                              'applied_at': stamp, 'cleared_at': None, 'error': '', 'rule': rule,
+                              'report': previous['report'] if previous else None,
+                              'report_time_offset': previous.get('report_time_offset') if previous else None,
+                              'controlled_memory': previous['controlled_memory'] if previous else [],
+                              'controlled_io': previous.get('controlled_io', {}) if previous else {}}
+        self._histories.setdefault(key, AnalysisHistory())
+        self._events.append({'key': key, 'action': 'modify' if previous and previous['active'] else 'apply',
+                             'timestamp': stamp, 'limits': limits, 'rule': rule})
+
+    def _record_changes(self, changes):
+        for change in changes:
+            key, action = tuple(change['key']), change['action']
+            if action == 'apply':
+                self._record_apply(key, change['limits'], change['native'], change['rule'])
+            elif action == 'clear':
+                self._record_clear(key, change['rule'])
+            elif action == 'retire':
+                del self._managed[key], self._histories[key]
+                self._previous_io.pop(key, None)
 
     def apply_rules(self, rows, rules):
         with self._lock:
             if self._closed.is_set() or (not rules and not any(item['rule'] for item in self._managed.values())):
+                return
+            if self._native:
+                result = self._backend.apply_rules(rows, rules)
+                self._record_changes(result['changes'])
+                self._native_pressure = result['pressure_guard']
                 return
             capabilities = self._backend.capabilities()
             if capabilities.get('platform') != 'Linux':
@@ -186,27 +267,39 @@ class ProcessControl:
             if key not in self._managed: raise ValueError('该进程没有本应用管理的限制')
             if self._pressure_guard is not None:
                 self._pressure_guard.restore_for(key)
-            self._backend.clear(key)
-            stamp = time.time()
-            self._managed[key].update(active=False, cleared_at=stamp, error='', rule=rule)
-            self._events.append({'key': key, 'action': 'clear', 'timestamp': stamp, 'rule': rule})
+            result = self._backend.clear(key)
+            self._record_clear(key, rule)
+            if self._native:
+                self._native_pressure = result
+
+    def _record_clear(self, key, rule):
+        stamp = time.time()
+        self._managed[key].update(active=False, cleared_at=stamp, error='', rule=rule)
+        self._events.append({'key': key, 'action': 'clear', 'timestamp': stamp, 'rule': rule})
 
     def _run(self):
         while not self._closed.wait(1):
             with self._lock: keys = tuple(self._managed)
             for key in keys:
                 try:
-                    sample = sample_analysis(key)
+                    sample = (self._native_sampler.basic(key)[0] if self._native_sampler
+                              else sample_analysis(key))
                     with self._lock:
                         if self._closed.is_set(): return
                         entry = self._managed.get(key)
                         if entry is None: continue
                         entry['report'] = _report_json(self._histories[key].add(sample))
                         entry['report_time_offset'] = time.time() - sample.captured_at
-                        reading = self._backend.memory_usage(key)
+                        if self._native:
+                            usage = self._backend.usage(key)
+                            reading, counters = usage['memory'], usage['io']
+                        else:
+                            reading = self._backend.memory_usage(key)
+                            counters = (self._backend.io_usage(key)
+                                        if self._backend.capabilities().get('io') else None)
                         entry['controlled_memory'] = (entry['controlled_memory'] + [[time.time(), reading]])[-120:]
-                        if self._backend.capabilities().get('io'):
-                            counters, stamp = self._backend.io_usage(key), time.time()
+                        if counters is not None:
+                            stamp = time.time()
                             before = self._previous_io.get(key)
                             device = counters['device']
                             if entry['controlled_io'].get('device') != device:
@@ -231,4 +324,8 @@ class ProcessControl:
                 if self._pressure_guard is not None:
                     self._pressure_guard.restore('ReDesk 正在关闭')
             finally:
-                self._backend.shutdown()
+                try:
+                    self._backend.shutdown()
+                finally:
+                    if self._native_sampler:
+                        self._native_sampler.close()

@@ -25,8 +25,9 @@ def temporary_candidate(record, classified):
 
 
 class DirectoryGrowth:
-    def __init__(self, file):
+    def __init__(self, file, worker=None):
         self.file = file
+        self._worker = worker
         self.events = []
         self.error = ''
         self.anchors = {}
@@ -56,37 +57,92 @@ class DirectoryGrowth:
         previous_wall = previous[1] if previous else None
         previous_counters = previous[2] if previous else {}
         current, deltas = {}, {}
-        for process in psutil.process_iter():
+        if self._worker is not None:
+            from ..platforms.linux.identity import _clock
+            epoch, frequency = _clock()
             try:
-                key = process.pid, system.process_created(process)
-                written = process.io_counters().write_bytes
-                if written < 0:
+                samples = self._worker.call('io', dict(epoch=epoch, frequency=frequency))
+            except (OSError, ValueError):
+                samples = None
+        else:
+            samples = None
+        if samples is None:
+            samples = self._python_io()
+        for pid, created, written, name in samples:
+            key = pid, created
+            current[key] = written
+            baseline = previous_counters.get(key)
+            if baseline is None and previous_wall is not None and created >= previous_wall:
+                baseline = 0
+            if baseline is not None and written > baseline:
+                try:
+                    deltas[key] = name() if callable(name) else name, written - baseline
+                except (OSError, ValueError, psutil.Error):
                     continue
-                current[key] = written
-                baseline = previous_counters.get(key)
-                if baseline is None and previous_wall is not None and key[1] >= previous_wall:
-                    baseline = 0
-                if baseline is not None and written > baseline:
-                    deltas[key] = process.name(), written - baseline
-            except (OSError, ValueError, psutil.Error):
-                continue
         self._previous_io = stamp, time.time(), current
         self.io_samples.append((stamp, deltas))
+
+    @staticmethod
+    def _python_io():
+        for process in psutil.process_iter():
+            try:
+                created = system.process_created(process)
+                written = process.io_counters().write_bytes
+                if written >= 0:
+                    yield process.pid, created, written, process.name
+            except (OSError, ValueError, psutil.Error):
+                continue
 
     def stop_sampling(self):
         self._previous_io = None
         self.io_samples.clear()
 
     def quiet(self, id, monotonic):
+        if self._worker is not None:
+            try:
+                self._worker.call('quiet', dict(id=id, now=monotonic, timestamp=time.time()))
+                return
+            except (OSError, ValueError):
+                self._worker = None
         anchor = self.anchors.get(id)
         if anchor is not None:
             self.anchors[id] = monotonic, time.time(), anchor[2]
 
     def forget(self, id):
+        if self._worker is not None:
+            try:
+                self._worker.call('forget', dict(id=id))
+            except (OSError, ValueError):
+                self._worker = None
         self.anchors.pop(id, None)
         self.changes.pop(id, None)
 
     def observe(self, id, previous, current, total, monotonic, classification):
+        if self._worker is not None:
+            try:
+                result = self._worker.call('observe', dict(
+                    id=id, now=monotonic, timestamp=current.timestamp, total=total,
+                    complete=current.complete, files=[
+                        [os.fsencode(path).hex(), [record.device, record.inode, record.size]]
+                        for path, record in current.files.items()
+                    ] if current.complete else [],
+                ))
+            except (OSError, ValueError):
+                self._worker = None
+            else:
+                if result is None:
+                    return None
+                files = []
+                for path, gain, added in result['files']:
+                    relative = os.fsdecode(bytes.fromhex(path))
+                    record = current.files[relative]
+                    files.append(dict(path=str(record.path), size_bytes=record.size, growth_bytes=gain,
+                                      change='new' if added else 'expanded',
+                                      can_recycle=temporary_candidate(record, classification.get(relative)),
+                                      identity=[record.device, record.inode, record.size, record.modified_ns, record.ctime_ns]))
+                result.update(id=secrets.token_hex(12), root_id=id, path=str(current.root),
+                              ended_at=current.timestamp, duration_seconds=monotonic-result['_start'], files=files)
+                return result
         if not current.complete:
             self.forget(id)
             return None

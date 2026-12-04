@@ -33,7 +33,12 @@ class DirectoryService:
         self._state_dir.mkdir(parents=True, exist_ok=True)
         self._state_dir = validate_plain_path(self._state_dir).resolve()
         self._file = self._state_dir / 'directories.json'
-        self._growth = DirectoryGrowth(self._state_dir / 'growth.json')
+        self._directory_worker = None
+        if system.NAME == 'Linux':
+            from ..platforms.linux.native_monitor import Worker, available
+            if available():
+                self._directory_worker = Worker('directory')
+        self._growth = DirectoryGrowth(self._state_dir / 'growth.json', self._directory_worker)
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._roots, self._vault, self._snapshots, self._watchers = {}, {}, {}, {}
@@ -172,6 +177,19 @@ class DirectoryService:
     def _top_writers(self, id):
         writes = self._writes.get(id, {})
         cutoff = time.monotonic() - _WRITER_WINDOW
+        if self._directory_worker is not None and writes:
+            try:
+                ranked = self._directory_worker.call('writers', dict(cutoff=cutoff, writes=[
+                    dict(key=key, name=name, stamp=stamp, seen=seen)
+                    for (key, _), (seen, name, stamp) in writes.items()
+                ]))
+            except (OSError, ValueError):
+                pass
+            else:
+                for entry, (seen, _, _) in list(writes.items()):
+                    if seen <= cutoff:
+                        del writes[entry]
+                return ranked
         grouped = {}
         for entry, (seen, name, stamp) in list(writes.items()):
             if seen <= cutoff:
@@ -212,7 +230,11 @@ class DirectoryService:
                     return
                 try:
                     if id not in self._watchers:
-                        watcher = system.DirectoryWatch(path)
+                        if self._directory_worker is None:
+                            watcher = system.DirectoryWatch(path)
+                        else:
+                            from ..platforms.linux.watch import NativeDirectoryWatch
+                            watcher = NativeDirectoryWatch(self._directory_worker, id, path)
                         with self._lock:
                             if id not in self._roots:
                                 watcher.close()
@@ -245,6 +267,9 @@ class DirectoryService:
                     excluded = (self._data_home / 'Trash',) if system.NAME == 'Linux' else ()
                     snapshot = scan_directory(path, cancel=self._stop, backend='python', exclude_paths=excluded)
                     analysis = classify_cleanup(snapshot, cancel=self._stop)
+                    if self._directory_worker is not None and snapshot.errors:
+                        # notify can omit inaccessible subtrees during its recursive walk.
+                        watcher.close()
                     with self._lock:
                         if id not in self._roots or self._stop.is_set():
                             continue
@@ -254,11 +279,12 @@ class DirectoryService:
                                                      time.monotonic(), analysis.by_file)
                         self._snapshots[id] = (snapshot, analysis)
                         self._generation += 1
+                        monitoring = watcher.available
                         item.update(bytes=total, over_bytes=max(0, total - item['limit_bytes']),
-                                    complete=snapshot.complete and watcher.available, monitoring=watcher.available,
+                                    complete=snapshot.complete and monitoring, monitoring=monitoring,
                                     busy=False, generation=self._generation, checked_at=snapshot.timestamp,
                                     errors=list(snapshot.errors), _last_scan=now,
-                                    status=('已检查；超限仅提示' if watcher.available else
+                                    status=('已检查；超限仅提示' if monitoring else
                                             '通知覆盖不完整；每 30 秒定时检查，期间变化可能延迟'))
                     if event is not None:
                         self._growth.sample_io(event['_end'], force=True)
@@ -526,3 +552,5 @@ class DirectoryService:
             self._previews.clear()
         for watcher in watchers:
             watcher.close()
+        if self._directory_worker is not None:
+            self._directory_worker.close()

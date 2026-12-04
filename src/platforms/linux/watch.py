@@ -126,3 +126,43 @@ class DirectoryWatch:
             if descriptor is not None and descriptor >= 0:
                 os.close(descriptor)
             self._fd = None
+
+
+class NativeDirectoryWatch:
+    def __init__(self, worker, id, path):
+        self._worker = worker
+        self._id = id
+        self._fallback = None
+        self._path = path
+        self._closed = False
+        self.available = False
+        try:
+            worker.call('watch_start', dict(id=id, path=list(os.fsencode(os.path.abspath(path)))))
+        except (OSError, ValueError):
+            self._fallback = DirectoryWatch(path)
+
+    def changed(self):
+        if self._closed:
+            return None
+        if self._fallback is None:
+            try:
+                changed = self._worker.call('watch_changed', dict(id=self._id))
+                self.available = changed is not None
+                return changed
+            except (OSError, ValueError):
+                self._fallback = DirectoryWatch(self._path)
+        changed = self._fallback.changed()
+        self.available = self._fallback.available
+        return changed
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        self.available = False
+        if self._fallback is not None:
+            self._fallback.close()
+        try:
+            self._worker.call('watch_stop', dict(id=self._id))
+        except (OSError, ValueError):
+            pass

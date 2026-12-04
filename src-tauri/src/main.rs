@@ -177,6 +177,7 @@ fn main() {
                 ),
                 _ => Err("缺少文件扫描参数".into()),
             }),
+            Some("--native-monitor") => Some(native::run_monitor(&args.next().unwrap_or_default())),
             _ => None,
         };
         if let Some(result) = result {
@@ -216,6 +217,7 @@ fn main() {
                 let executable = std::env::current_exe()?;
                 command.env("REDESK_NATIVE_TRACE", &executable)
                     .env("REDESK_NATIVE_SCANNER", &executable)
+                    .env("REDESK_NATIVE_MONITOR", &executable)
             };
             let (mut events, child) = command.spawn()?;
             *bridge.child.lock().unwrap() = Some(child);

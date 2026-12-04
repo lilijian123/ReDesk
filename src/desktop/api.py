@@ -45,8 +45,7 @@ class DesktopApi:
         self._lock = threading.RLock()
 
     def _refresh_processes(self, rows, pressure):
-        self._control.apply_rules(rows, self._settings.process_limit_rules())
-        self._control.update_pressure(rows, pressure)
+        self._control.refresh(rows, self._settings.process_limit_rules(), pressure)
 
     def _save_pressure_guard(self, **data):
         if system.NAME != 'Linux':

@@ -71,9 +71,15 @@ class ProcessService:
         self._snapshot = None
         self._pressure = None
         self._read_pressure = None
+        self._native_process = None
         if system.NAME == 'Linux':
+            from ..platforms.linux import native_monitor
+            from ..platforms.linux.native_process import NativeProcessMonitor
             from ..platforms.linux.psi import read_pressure
-            self._read_pressure = read_pressure
+            if native_monitor.available():
+                self._native_process = NativeProcessMonitor()
+            else:
+                self._read_pressure = read_pressure
         self._rows = ()
         self._parents = {}
         self._key = None
@@ -116,8 +122,14 @@ class ProcessService:
                 wake.clear()
 
     def _sample_all(self):
-        snapshot = sample_memory(self._memory_history)
-        pressure = self._read_pressure() if self._read_pressure else None
+        if self._native_process:
+            sampled = self._native_process.sample(self._memory_history)
+            if sampled is None:
+                return
+            snapshot, pressure = sampled
+        else:
+            snapshot = sample_memory(self._memory_history)
+            pressure = self._read_pressure() if self._read_pressure else None
         with self._lock:
             if not self._closed.is_set():
                 self._snapshot, self._rows = snapshot, snapshot.processes
@@ -185,13 +197,17 @@ class ProcessService:
             return
         self._notify_trace()
         try:
-            sample = sample_analysis(key)
+            if self._native_process:
+                sample, details = self._native_process.basic(key)
+            else:
+                sample, details = sample_analysis(key), None
             with self._lock:
                 if not self._current(key, generation):
                     return
                 self._report = self._history.add(sample)
                 self._sample_at = sample.captured_at
-            details = sample_process_details(key)
+            if details is None:
+                details = sample_process_details(key)
             with self._lock:
                 if self._current(key, generation):
                     self._previous_details, self._details = self._details, details
@@ -205,7 +221,8 @@ class ProcessService:
         if not key:
             return
         try:
-            sample = sample_analysis(key, deep=True)
+            sample = (self._native_process.deep(key) if self._native_process
+                      else sample_analysis(key, deep=True))
             with self._lock:
                 if self._current(key, generation):
                     report = self._history.update_details(sample)
@@ -293,7 +310,10 @@ class ProcessService:
             if row is None:
                 raise ValueError('进程不在已采样列表中，请刷新后重选')
         try:
-            matching_process(key)
+            if self._native_process:
+                self._native_process.identity(key)
+            else:
+                matching_process(key)
         except psutil.NoSuchProcess as error:
             raise ValueError('进程已退出，请重新选择') from error
         except psutil.AccessDenied as error:
@@ -349,7 +369,8 @@ class ProcessService:
             options = {"force": True} if force else {}
             if descendants:
                 options["descendants"] = True
-            result = system.stop_process(key, **options)
+            stop = self._native_process.stop if self._native_process else system.stop_process
+            result = stop(key, **options)
             with self._lock:
                 if self._current(key, generation):
                     self._message = result.message
@@ -427,6 +448,8 @@ class ProcessService:
         self._fast_wake.set()
         self._deep_wake.set()
         self._icon_wake.set()
+        if self._native_process:
+            self._native_process.close()
 
     def block_trace(self, key, enabled, path=None, whole_device=False, pid_devices=False, device_paths=None):
         if system.NAME != 'Linux':

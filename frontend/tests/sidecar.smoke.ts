@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -74,6 +74,35 @@ try {
   assert.equal(await desktop('deps_residues'),null)
   assert.deepEqual(await desktop('directory_growth'),{events:[],error:''})
   assert.match((await call('directory_growth_preview',{event_id:'unknown',path})).error,/已失效/)
+
+  if (process.env.REDESK_NATIVE_MONITOR) {
+    const monitored = join(root,'monitored')
+    await mkdir(monitored)
+    const quota = await desktop('directory_add',{path:monitored,limit_bytes:1024**3})
+    for (let attempt=0;attempt<80;attempt++) {
+      const entry = (await desktop('state')).directories.roots.find(item=>item.id===quota.id)
+      if (entry?.bytes===0) break
+      assert.notEqual(attempt,79,'initial directory snapshot should finish')
+      await sleep(100)
+    }
+    const grown = join(monitored,'growth.tmp')
+    const growth = 501*1024**2
+    await writeFile(grown,'')
+    await truncate(grown,growth)
+    for (let attempt=0;attempt<80;attempt++) {
+      const {events} = await desktop('directory_growth')
+      const event = events.find(item=>item.root_id===quota.id)
+      if (event) {
+        assert.equal(event.growth_bytes,growth)
+        assert.equal(event.files[0].path,grown)
+        break
+      }
+      assert.notEqual(attempt,79,'recursive watcher should publish the growth event')
+      await sleep(100)
+    }
+    await desktop('directory_remove',{id:quota.id})
+    assert.equal((await desktop('directory_growth')).events.length,1)
+  }
 
   async function scanWorkspace(workspace:string) {
     await data('scan',{workspace,roots:[scan],kind:'folder',minimum:1})
