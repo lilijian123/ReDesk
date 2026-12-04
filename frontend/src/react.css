@@ -92,6 +92,9 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible { 
 .dialog::backdrop { background:#0009; }
 .dialog { position:fixed;margin:auto;width:min(46rem,92vw);max-height:85vh;overflow:auto;padding:1.4rem;border:1px solid var(--line);border-radius:.7rem;background:var(--panel);color:var(--text); }
 .dialog>*+* { margin-block-start:.75rem; }
+.dialog.rule-drawer { inset:0 0 0 auto; margin:0 0 0 auto; height:100dvh; max-height:100dvh; border-radius:0; }
+.rule-drawer .row { flex-wrap:wrap; }
+.rule-drawer .row span { overflow-wrap:anywhere; }
 .confirm-list { max-height:14rem;overflow:auto;overflow-wrap:anywhere; }
 pre { white-space:pre-wrap;overflow-wrap:anywhere; }
 @media(max-width:960px) { .columns { grid-template-columns:1fr; } }

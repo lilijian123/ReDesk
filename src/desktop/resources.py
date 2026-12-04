@@ -59,7 +59,8 @@ def _report_json(report):
 
 
 class ProcessService:
-    def __init__(self):
+    def __init__(self, on_refresh=None):
+        self._on_refresh = on_refresh
         self._lock = threading.RLock()
         self._closed = threading.Event()
         self._fast_wake, self._deep_wake = threading.Event(), threading.Event()
@@ -119,6 +120,8 @@ class ProcessService:
                 self._icons = {key:data for key,data in self._icons.items() if key in active}
                 self._icon_queue = {key:None for key in self._icon_queue if key in active}
                 self._icon_pending.intersection_update(active)
+        if self._on_refresh is not None and not self._closed.is_set():
+            self._on_refresh(snapshot.processes)
 
     def icons(self, keys):
         if not isinstance(keys, list) or len(keys)>32:

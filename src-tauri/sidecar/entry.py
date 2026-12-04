@@ -20,7 +20,7 @@ def serve(settings_dir, host_pid=None):
     output = sys.stdout
     write_lock = threading.Lock()
     with contextlib.redirect_stdout(sys.stderr):
-        api = DesktopApi(settings_dir=settings_dir)
+        api = DesktopApi(settings_dir=settings_dir, protected_pids=protected)
 
         def write(message):
             line = json.dumps(message, ensure_ascii=False, allow_nan=False)

@@ -37,9 +37,16 @@ class Controller:
                 'io_label': 'io.max 指定块设备实际存储 I/O；缓存写入可能不立即落盘',
                 'clear_note': '清除本应用限制；进程可留在无限制的受管组，组内其他上级限制仍有效'}
 
-    def apply(self, key, *, cpu_cores, memory_bytes, hard_memory, device, read_bps, write_bps):
+    def apply(self, key, *, cpu_cores, memory_bytes, hard_memory, device, read_bps, write_bps,
+              cpu_weight=None, memory_high=None, memory_max=None):
+        if memory_bytes is not None:
+            if hard_memory:
+                memory_max = memory_bytes
+            else:
+                memory_high = memory_bytes
         capabilities = self.capabilities()
-        required = [('cpu', cpu_cores is not None), ('memory', memory_bytes is not None),
+        required = [('cpu', cpu_cores is not None or cpu_weight is not None),
+                    ('memory', memory_high is not None or memory_max is not None),
                     ('io', read_bps is not None or write_bps is not None)]
         for controller, requested in required:
             if requested and not capabilities[controller]:
@@ -59,30 +66,32 @@ class Controller:
             poller.register(descriptor, select.POLLIN)
             matching_process(key)
             if poller.poll(0): raise ValueError('目标进程已退出')
+            membership = Path(f'/proc/{key[0]}/cgroup').read_text().splitlines()
+            relative = next((line[3:] for line in membership if line.startswith('0::')), None)
+            source = (self.mount / relative.lstrip('/')).resolve() if relative is not None else None
+            if source is None or (source != self.root and self.root not in source.parents):
+                raise ValueError('目标不在委派子树内；请在该委派环境中启动目标后重选，不迁移系统其他组的进程')
             if key not in self.groups:
-                membership = Path(f'/proc/{key[0]}/cgroup').read_text().splitlines()
-                relative = next((line[3:] for line in membership if line.startswith('0::')), None)
-                source = (self.mount / relative.lstrip('/')).resolve() if relative is not None else None
-                if source is None or (source != self.root and self.root not in source.parents):
-                    raise ValueError('目标不在委派子树内；请在该委派环境中启动目标后重选，不迁移系统其他组的进程')
                 group = self.root / ('redesk-' + str(key[0]) + '-' + uuid.uuid4().hex[:8])
                 group.mkdir()
                 self.groups[key] = {'path': group, 'device': None}
             record = self.groups[key]
             group = record['path']
             # Replacement semantics: omitted fields clear this app's prior limit.
-            old = {name: (group / name).read_text() for name in ('cpu.max', 'memory.high', 'memory.max') if (group / name).exists()}
+            old = {name: (group / name).read_text() for name in ('cpu.max', 'cpu.weight', 'memory.high', 'memory.max') if (group / name).exists()}
             old_device = record['device']
             requested_device = device if read_bps is not None or write_bps is not None else None
             old_io = (group / 'io.max').read_text().splitlines() if (group / 'io.max').exists() else []
             try:
                 if (group / 'cpu.max').exists():
                     (group / 'cpu.max').write_text(f'{max(1000, round(cpu_cores * 100000)) if cpu_cores is not None else "max"} 100000')
+                if (group / 'cpu.weight').exists():
+                    (group / 'cpu.weight').write_text(str(cpu_weight or 100))
                 if (group / 'memory.high').exists():
-                    (group / 'memory.high').write_text(str(memory_bytes) if memory_bytes is not None and not hard_memory else 'max')
+                    (group / 'memory.high').write_text(str(memory_high) if memory_high is not None else 'max')
                     # O_NONBLOCK avoids waiting indefinitely for reclaim/OOM on the desktop request.
                     fd = os.open(group / 'memory.max', os.O_WRONLY | os.O_NONBLOCK)
-                    try: os.write(fd, str(memory_bytes).encode() if memory_bytes is not None and hard_memory else b'max')
+                    try: os.write(fd, str(memory_max).encode() if memory_max is not None else b'max')
                     finally: os.close(fd)
                 if old_device and old_device != requested_device:
                     (group / 'io.max').write_text(f'{old_device} rbps=max wbps=max')
@@ -100,14 +109,27 @@ class Controller:
             record['device'] = requested_device
             if requested_device: record['monitored_device'] = requested_device
             return {'scope': capabilities['scope'], 'group': str(group), 'device': record['device'],
-                    'memory_metric': 'memory.current', 'memory_mode': 'hard' if hard_memory else 'pressure'}
+                    'memory_metric': 'memory.current', 'memory_mode': 'hard' if memory_max is not None else 'pressure'}
         finally:
             os.close(descriptor)
+
+    def is_attached(self, key):
+        record = self.groups.get(key)
+        return record is not None and str(key[0]) in (record['path'] / 'cgroup.procs').read_text().splitlines()
+
+    def retire(self, key):
+        self.clear(key)
+        record = self.groups[key]
+        try:
+            record['path'].rmdir()
+        except OSError:
+            return  # Keep the unlimited group for shutdown if a child still uses it.
+        del self.groups[key]
 
     def clear(self, key):
         record = self.groups[key]
         group = record['path']
-        for name, content in (('cpu.max', 'max 100000'), ('memory.high', 'max'), ('memory.max', 'max')):
+        for name, content in (('cpu.max', 'max 100000'), ('cpu.weight', '100'), ('memory.high', 'max'), ('memory.max', 'max')):
             if (group / name).exists(): (group / name).write_text(content)
         if record['device']:
             (group / 'io.max').write_text(f'{record["device"]} rbps=max wbps=max')

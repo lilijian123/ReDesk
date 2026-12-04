@@ -3,6 +3,8 @@ import { open } from '@tauri-apps/plugin-dialog'
 import type { Key, Reply, Transport } from './contracts'
 import { createMock } from './mock'
 
+export type { LimitRule, LimitRuleDraft, ProcessLimits } from './contracts'
+
 export function unwrap<T>(reply: Reply<T>): T {
   if (!reply || typeof reply.ok !== 'boolean') throw new Error('无效的桌面服务响应')
   if (!reply.ok) throw new Error(reply.error)

@@ -20,7 +20,7 @@ from .python_environments import PythonEnvironmentService
 
 class DesktopApi:
     def __init__(self, settings=None, files=None, processes=None, apps=None,
-                 control=None, directories=None, dependencies=None, settings_dir=None):
+                 control=None, directories=None, dependencies=None, settings_dir=None, protected_pids=()):
         self._settings = settings or DesktopSettings()
         self._long_trace = None
         if system.NAME == 'Linux':
@@ -29,9 +29,10 @@ class DesktopApi:
         self._files = files or FileService(purpose='cleanup')
         self._file_workspaces = {'cleanup': self._files,
                                  **{tool: FileService(purpose=tool) for tool in ('large', 'duplicates', 'matrix')}}
-        self._processes = processes or ProcessService()
+        self._control = control or ProcessControl(protected_pids=protected_pids)
+        self._processes = processes or ProcessService(on_refresh=lambda rows:
+            self._control.apply_rules(rows, self._settings.process_limit_rules()))
         self._apps = apps or AppService()
-        self._control = control or ProcessControl()
         self._directories = directories or DirectoryService()
         self._dependencies = dependencies or DependencyService(self._directories.preview,
             recycle_residue=self._directories.recycle_residue)
@@ -104,6 +105,9 @@ class DesktopApi:
             'app_rows': self._apps.rows, 'settings_save': self._settings.save,
             'settings_clear_key': self._settings.clear_key, 'ai_cancel': self._ai.cancel,
             'ai_request': self._ai.request_data,
+            'process_limit_rules': self._settings.process_limit_rules,
+            'process_limit_rule_save': self._settings.save_process_limit_rule,
+            'process_limit_rule_delete': self._settings.delete_process_limit_rule,
             'directory_add': self._directories.add, 'directory_remove': self._directories.remove,
             'directory_rows': self._directories.rows, 'vault_preview': self._directories.preview,
             'vault_recycle': self._directories.recycle, 'vault_restore': self._directories.restore,

@@ -1,6 +1,6 @@
-"""Explicitly confirmed resource limits; never restored automatically on startup."""
+"""Manual resource limits and persisted cgroup v2 rules."""
 from collections import deque
-import math
+import re
 import os
 import sys
 import threading
@@ -13,8 +13,54 @@ from ..core.process_analysis import AnalysisHistory, sample_analysis
 from .resources import _key, _json, _report_json
 
 
+def normalize_limits(cpu_cores=None, memory_bytes=None, hard_memory=False, device=None,
+                     read_bps=None, write_bps=None, cpu_weight=None, memory_high=None, memory_max=None):
+    if type(hard_memory) is not bool:
+        raise ValueError('无效的硬内存上限选项')
+    if cpu_cores is not None and (type(cpu_cores) not in (float, int)
+            or not .01 <= cpu_cores <= (os.cpu_count() or 1)):
+        raise ValueError('CPU 核心当量应在 0.01 和逻辑处理器数之间')
+    for value in (memory_bytes, memory_high, memory_max, read_bps, write_bps):
+        if value is not None and (type(value) not in (int, float) or not 0 < value <= 2**63 - 1 or int(value) != value):
+            raise ValueError('字节数和字节速率必须是有效正整数')
+    if cpu_weight is not None and (type(cpu_weight) is not int or not 1 <= cpu_weight <= 10000):
+        raise ValueError('CPU 权重必须是 1 到 10000 的整数')
+    if memory_bytes is not None and (memory_high is not None or memory_max is not None):
+        raise ValueError('请使用一种内存限额格式')
+    if memory_high is not None and memory_max is not None and memory_high > memory_max:
+        raise ValueError('内存软限额不能超过硬限额')
+    if all(value is None for value in (cpu_cores, cpu_weight, memory_bytes, memory_high, memory_max, read_bps, write_bps)):
+        raise ValueError('至少填写一个资源限制')
+    if device is not None and not isinstance(device, str):
+        raise ValueError('无效的块设备')
+    if (read_bps is not None or write_bps is not None) and not re.fullmatch(r'[0-9]+:[0-9]+', device or ''):
+        raise ValueError('I/O 限制需选择 major:minor 形式的真实块设备')
+    return dict(cpu_cores=cpu_cores, cpu_weight=cpu_weight, hard_memory=hard_memory, device=device,
+                memory_bytes=int(memory_bytes) if memory_bytes is not None else None,
+                memory_high=int(memory_high) if memory_high is not None else None,
+                memory_max=int(memory_max) if memory_max is not None else None,
+                read_bps=int(read_bps) if read_bps is not None else None,
+                write_bps=int(write_bps) if write_bps is not None else None)
+
+
+def match_rule(row, rules):
+    values = {'name': row.name}
+    for rule in rules:
+        dimension = rule['dimension']
+        if dimension not in values:
+            try:
+                process = matching_process(row.key)
+                values[dimension] = process.exe() if dimension == 'exe' else ' '.join(process.cmdline())
+            except psutil.Error:
+                values[dimension] = ''
+        value = values[dimension]
+        if (rule['value'] in value if dimension == 'cmdline' else rule['value'] == value):
+            return rule
+    return None
+
+
 class ProcessControl:
-    def __init__(self, backend=None):
+    def __init__(self, backend=None, protected_pids=()):
         if backend is None:
             if sys.platform == 'win32':
                 from ..platforms.windows.control import Controller
@@ -22,6 +68,7 @@ class ProcessControl:
                 from ..platforms.linux.control import Controller
             backend = Controller()
         self._backend = backend
+        self._protected_pids = frozenset((*protected_pids, os.getpid(), 4 if sys.platform == 'win32' else 1))
         self._lock = threading.RLock()
         self._closed = threading.Event()
         self._managed, self._histories = {}, {}
@@ -35,60 +82,89 @@ class ProcessControl:
             return _json({'capabilities': {**self._backend.capabilities(), 'logical_cpus': os.cpu_count() or 1},
                           'managed': list(self._managed.values()), 'events': list(self._events)})
 
-    def apply(self, key, cpu_cores=None, memory_bytes=None, hard_memory=False,
-              device=None, read_bps=None, write_bps=None, confirmed=False):
+    def apply(self, key, confirmed=False, **limits):
         key = _key(key)
         if confirmed is not True:
             raise ValueError('应用资源限制需要明确确认')
-        if key[0] in ((4, os.getpid()) if sys.platform == 'win32' else (1, os.getpid())):
+        if key[0] in self._protected_pids:
             raise ValueError('不限制本应用自身或系统基础进程')
-        if type(hard_memory) is not bool:
-            raise ValueError('无效的硬内存上限选项')
-        for name, value in (('CPU核心当量', cpu_cores), ('内存字节', memory_bytes),
-                            ('读取速率', read_bps), ('写入速率', write_bps)):
-            if value is not None and (type(value) not in (int, float) or not math.isfinite(value) or value <= 0):
-                raise ValueError(name + '必须是正数')
-        if cpu_cores is not None and cpu_cores > (os.cpu_count() or 1):
-            raise ValueError('CPU核心当量不能超过逻辑处理器数')
-        for value in (memory_bytes, read_bps, write_bps):
-            if value is not None and (int(value) != value or value > 2**63 - 1):
-                raise ValueError('字节数和字节速率必须是有效整数')
-        if all(value is None for value in (cpu_cores, memory_bytes, read_bps, write_bps)):
-            raise ValueError('至少填写一个资源限制')
-        if device is not None and not isinstance(device, str):
-            raise ValueError('无效的块设备')
-        limits = dict(cpu_cores=cpu_cores, memory_bytes=int(memory_bytes) if memory_bytes is not None else None,
-                      hard_memory=hard_memory, device=device,
-                      read_bps=int(read_bps) if read_bps is not None else None,
-                      write_bps=int(write_bps) if write_bps is not None else None)
+        limits = normalize_limits(**limits)
+        if any(limits[name] is not None for name in ('cpu_weight', 'memory_high', 'memory_max')):
+            if self._backend.capabilities().get('platform') != 'Linux':
+                raise ValueError('这些限额仅支持 Linux cgroup v2')
+        self._apply(key, limits)
+        return self.state()
+
+    def _apply(self, key, limits, rule=None):
         with self._lock:
             if self._closed.is_set(): raise ValueError('管控服务已关闭')
             matching_process(key)
-            native = self._backend.apply(key, **limits)
+            backend_limits = {name: value for name, value in limits.items()
+                              if name not in ('cpu_weight', 'memory_high', 'memory_max') or value is not None}
+            native = self._backend.apply(key, **backend_limits)
             stamp = time.time()
             previous = self._managed.get(key)
             self._managed[key] = {'key': key, 'active': True, 'limits': limits, 'native': native,
-                                  'applied_at': stamp, 'cleared_at': None, 'error': '',
+                                  'applied_at': stamp, 'cleared_at': None, 'error': '', 'rule': rule,
                                   'report': previous['report'] if previous else None,
                                   'report_time_offset': previous.get('report_time_offset') if previous else None,
                                   'controlled_memory': previous['controlled_memory'] if previous else []}
             self._managed[key]['controlled_io'] = previous.get('controlled_io', {}) if previous else {}
             self._histories.setdefault(key, AnalysisHistory())
             self._events.append({'key': key, 'action': 'modify' if previous and previous['active'] else 'apply',
-                                 'timestamp': stamp, 'limits': limits})
-        return self.state()
+                                 'timestamp': stamp, 'limits': limits, 'rule': rule})
+
+    def apply_rules(self, rows, rules):
+        with self._lock:
+            if self._closed.is_set() or (not rules and not any(item['rule'] for item in self._managed.values())):
+                return
+            capabilities = self._backend.capabilities()
+            if capabilities.get('platform') != 'Linux':
+                return
+            ranked = sorted(reversed(rules), key=lambda rule: (
+                ('cmdline', 'name', 'exe').index(rule['dimension']), rule['updated_at']), reverse=True)
+            active = {row.key for row in rows}
+            for key in self._managed.keys() - active:
+                if self._managed[key]['rule'] is not None:
+                    try:
+                        self._backend.retire(key)
+                    except OSError:
+                        continue
+                    del self._managed[key], self._histories[key]
+                    self._previous_io.pop(key, None)
+            for row in rows:
+                previous = self._managed.get(row.key)
+                if (previous and previous['rule'] is None) or row.key[0] in self._protected_pids:
+                    continue
+                try:
+                    rule = match_rule(row, ranked)
+                    if rule is None:
+                        if previous and previous['active']:
+                            self._clear(row.key, previous['rule'])
+                        continue
+                    match = {field: rule[field] for field in ('id', 'name', 'dimension', 'updated_at')}
+                    if (previous and previous['active'] and previous['rule'] == match
+                            and self._backend.is_attached(row.key)):
+                        continue
+                    self._apply(row.key, rule['limits'], match)
+                except (psutil.Error, OSError, ValueError):
+                    # The process may exit or be outside the delegated subtree.
+                    continue
 
     def clear(self, key, confirmed=False):
         key = _key(key)
         if confirmed is not True: raise ValueError('解除资源限制需要明确确认')
+        self._clear(key)
+        return self.state()
+
+    def _clear(self, key, rule=None):
         with self._lock:
             if self._closed.is_set(): raise ValueError('管控服务已关闭')
             if key not in self._managed: raise ValueError('该进程没有本应用管理的限制')
             self._backend.clear(key)
             stamp = time.time()
-            self._managed[key].update(active=False, cleared_at=stamp, error='')
-            self._events.append({'key': key, 'action': 'clear', 'timestamp': stamp})
-        return self.state()
+            self._managed[key].update(active=False, cleared_at=stamp, error='', rule=rule)
+            self._events.append({'key': key, 'action': 'clear', 'timestamp': stamp, 'rule': rule})
 
     def _run(self):
         while not self._closed.wait(1):
@@ -98,7 +174,8 @@ class ProcessControl:
                     sample = sample_analysis(key)
                     with self._lock:
                         if self._closed.is_set(): return
-                        entry = self._managed[key]
+                        entry = self._managed.get(key)
+                        if entry is None: continue
                         entry['report'] = _report_json(self._histories[key].add(sample))
                         entry['report_time_offset'] = time.time() - sample.captured_at
                         reading = self._backend.memory_usage(key)
@@ -119,7 +196,8 @@ class ProcessControl:
                             self._previous_io[key] = stamp, counters
                         entry['error'] = ''
                 except (psutil.Error, OSError, ValueError) as error:
-                    with self._lock: self._managed[key]['error'] = str(error)
+                    with self._lock:
+                        if key in self._managed: self._managed[key]['error'] = str(error)
 
     def shutdown(self):
         self._closed.set()

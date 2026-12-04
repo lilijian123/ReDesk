@@ -24,6 +24,16 @@ export type LongTraceSession = {
   error:string|null;
 }
 export type LongTraceState = {sessions:LongTraceSession[]}
+export type ProcessLimits = {
+  cpu_cores?: number | null; cpu_weight?: number | null; memory_high?: number | null; memory_max?: number | null;
+  memory_bytes?: number | null; hard_memory?: boolean; device?: string | null; read_bps?: number | null; write_bps?: number | null;
+}
+export type LimitRuleMatch = {
+  id: string; name: string; dimension: 'exe' | 'name' | 'cmdline'; updated_at: number;
+}
+export type LimitRule = LimitRuleMatch & {value: string; limits: ProcessLimits}
+export type LimitRuleDraft = Omit<LimitRule, 'id' | 'updated_at'> & {id?: string}
+
 export type Selected = {
   key: Key; name: string; rss: number | null; details?: Fields | null;
   report?: {metrics: Record<string, number | null>; curves: Record<string, Point[]>; threads: Fields[]; open_files: Fields[]; mappings: Fields[]; findings?: Fields[]} | null;
@@ -51,7 +61,7 @@ export type DesktopState = {
   apps: {generation: number; busy: boolean; stage: string; error?: string};
   dependencies: {generation: number; busy: boolean; stage?: string; error?: string; errors?: string[]; result?: {residues?: Residues}};
   directories: {generation: number; roots: Root[]; vault: VaultItem[]};
-  control: {capabilities: {available?: boolean; cpu?: boolean; memory?: boolean; io?: boolean; scope?: string; reason?: string; devices?: {id: string; label: string}[]}; managed: {key: Key; active: boolean}[]};
+  control: {capabilities: {available?: boolean; cpu?: boolean; memory?: boolean; io?: boolean; scope?: string; reason?: string; devices?: {id: string; label: string}[]}; managed: {key: Key; active: boolean; rule?: LimitRuleMatch | null}[]};
   ai: {busy: boolean; request?: number; text?: string; error?: string; target?: string};
   demo: {running: boolean; path: string};
 }
@@ -71,7 +81,10 @@ export type Calls = {
   process_select: [{key: Key}, Selected];
   process_stop: [{key: Key; confirmed: true}, {message: string; exited: boolean}];
   process_trace: [{enabled: boolean}, unknown];
-  process_limit_apply: [{key: Key; confirmed: true; cpu_cores?: number; memory_bytes?: number; hard_memory?: boolean; device?: string; read_bps?: number; write_bps?: number}, unknown];
+  process_limit_apply: [ProcessLimits & {key: Key; confirmed: true}, unknown];
+  process_limit_rules: [undefined, LimitRule[]];
+  process_limit_rule_save: [LimitRuleDraft, LimitRule];
+  process_limit_rule_delete: [{id: string}, null];
   process_limit_clear: [{key: Key; confirmed: true}, unknown];
   long_trace_devices: [{key?:Key}, {path:string; label:string; suggested:boolean}[]];
   long_trace_start: [{pid:number|null; created:number|null; devices:string[]; directory:string; options:LongTraceOptions}, LongTraceState];

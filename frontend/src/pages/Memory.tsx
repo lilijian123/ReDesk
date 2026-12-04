@@ -1,12 +1,13 @@
-import { lazy, Suspense, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useState, useEffect, useRef, type FormEvent } from 'react'
 import { queryOptions, useQueries, useQuery } from '@tanstack/react-query'
 import { Cpu } from 'lucide-react'
 import { Confirm, DataFields, ErrorNotice, Pagination, Panel, useDesktop, useOperation, VirtualRows } from '../components/ui'
 import { AiPanel } from '../components/AiPanel'
 import { desktop } from '../lib/tauri'
 import { formatBytes } from '../lib/format'
-import type { Calls, Key, Selected } from '../lib/contracts'
+import type { Key, Selected } from '../lib/contracts'
 import { BlockTrace } from './BlockTrace'
+import type { LimitRule, LimitRuleDraft, ProcessLimits } from '../lib/tauri'
 
 const PerformanceChart = lazy(()=>import('../components/PerformanceChart'))
 const TraceTerminal = lazy(()=>import('../components/TraceTerminal'))
@@ -19,41 +20,147 @@ function metricValue(name:string,value?:number|null) {
   return formatBytes(value)+(name.endsWith('_bps')?'/s':'')
 }
 
-function Limits({process}: {process:Selected}) {
-  const {state:{control}} = useDesktop()
+const dimensions = {exe:'可执行文件路径',name:'进程名',cmdline:'命令行关键词'}
+const MiB = 1024**2
+
+function readLimits(values: FormData): ProcessLimits {
+  const number = (name:string) => values.get(name) ? Number(values.get(name)) : undefined
+  const bytes = (name:string) => values.get(name) ? Math.round(Number(values.get(name))*MiB) : undefined
+  return {cpu_cores:number('cpu'),cpu_weight:number('weight'),memory_high:bytes('high'),memory_max:bytes('max'),
+    device:String(values.get('device')||'')||undefined,read_bps:bytes('read'),write_bps:bytes('write'),
+    memory_bytes:bytes('memory'),hard_memory:values.get('hard')==='on'}
+}
+
+function LimitFields({limits={},caps={cpu:true,memory:true,io:true},linux=true}: {
+  limits?: ProcessLimits; caps?: {cpu?:boolean; memory?:boolean; io?:boolean}; linux?:boolean;
+}) {
+  const mib = (bytes?:number|null) => bytes==null ? undefined : bytes/MiB
+  return <>
+    <input type="number" name="cpu" aria-label="CPU 核心当量" placeholder="CPU 核心当量" min="0.01" step="0.01" disabled={!caps.cpu} defaultValue={limits.cpu_cores??undefined}/>
+    {linux ? <>
+    <input type="number" name="weight" aria-label="CPU 权重" placeholder="CPU 权重（1–10000）" min="1" max="10000" step="1" disabled={!caps.cpu} defaultValue={limits.cpu_weight??undefined}/>
+    <input type="number" name="high" aria-label="内存软限额 MiB" placeholder="内存软限额 MiB" min="0.000001" step="any" disabled={!caps.memory} defaultValue={mib(limits.memory_high)}/>
+    <input type="number" name="max" aria-label="内存硬限额 MiB" placeholder="内存硬限额 MiB" min="0.000001" step="any" disabled={!caps.memory} defaultValue={mib(limits.memory_max)}/>
+    </> : <>
+      <input type="number" name="memory" aria-label="内存 MiB" placeholder="内存 MiB" min="1" disabled={!caps.memory}/>
+      <label><input type="checkbox" name="hard" disabled={!caps.memory}/> 硬限额</label>
+    </>}
+    <input name="device" aria-label="设备 major:minor" placeholder="设备 major:minor" pattern="[0-9]+:[0-9]+" disabled={!caps.io} defaultValue={limits.device??undefined}/>
+    <input type="number" name="read" aria-label="读取 MiB/s" placeholder="读取 MiB/s" min="0.000001" step="any" disabled={!caps.io} defaultValue={mib(limits.read_bps)}/>
+    <input type="number" name="write" aria-label="写入 MiB/s" placeholder="写入 MiB/s" min="0.000001" step="any" disabled={!caps.io} defaultValue={mib(limits.write_bps)}/>
+  </>
+}
+
+function RuleFields({rule}: {rule?: Partial<LimitRuleDraft>}) {
+  return <>
+    <input name="ruleName" aria-label="规则名称" placeholder="规则名称" defaultValue={rule?.name} required/>
+    <select name="dimension" aria-label="匹配方式" defaultValue={rule?.dimension??'name'}>
+      {Object.entries(dimensions).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+    </select>
+    <input name="matchValue" aria-label="匹配值" placeholder="匹配值" defaultValue={rule?.value} required/>
+  </>
+}
+
+function readRule(values: FormData, limits: ProcessLimits): LimitRuleDraft {
+  return {name:String(values.get('ruleName')),dimension:values.get('dimension') as LimitRuleDraft['dimension'],
+    value:String(values.get('matchValue')),limits}
+}
+
+function RuleDrawer({close}: {close:()=>void}) {
+  const dialog = useRef<HTMLDialogElement>(null)
   const {run,busy,error} = useOperation()
-  const [plan,setPlan] = useState<Calls['process_limit_apply'][0] | 'clear' | null>(null)
-  const caps = control.capabilities
-  const active = control.managed.some((item)=>item.active && item.key[0]===process.key[0] && item.key[1]===process.key[1])
-  function preview(event:FormEvent<HTMLFormElement>) {
+  const rules = useQuery({queryKey:['process-limit-rules'],queryFn:()=>desktop('process_limit_rules')})
+  const [editing,setEditing] = useState<LimitRule | 'new' | null>(null)
+  useEffect(()=>{
+    const element = dialog.current!
+    element.showModal()
+    return ()=>element.close()
+  },[])
+  function save(event:FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const values = new FormData(event.currentTarget)
-    const number = (name:string,factor=1) => values.get(name) ? Number(values.get(name))*factor : undefined
-    setPlan({key:process.key,confirmed:true,cpu_cores:number('cpu'),memory_bytes:number('memory',1024**2),
-      hard_memory:values.get('hard')==='on',device:String(values.get('device')||'')||undefined,
-      read_bps:number('read',1024**2),write_bps:number('write',1024**2)})
+    const draft = readRule(values, readLimits(values))
+    const id = editing && editing!=='new' ? editing.id : undefined
+    void run(async()=>{
+      await desktop('process_limit_rule_save',{...draft,id})
+      setEditing(null)
+      await rules.refetch()
+    })
+  }
+  return <dialog ref={dialog} aria-label="限额规则" className="dialog rule-drawer"
+    onCancel={(event)=>{event.preventDefault();if(!busy)close()}}>
+    <div className="row"><h2>限额规则</h2><button type="button" onClick={close} disabled={busy}>关闭</button></div>
+    <p className="muted">优先匹配可执行文件路径、进程名、命令行关键词。同类规则取最后保存的一条。</p>
+    <ErrorNotice error={error||rules.error}/>
+    {rules.isPending && <p role="status">正在读取规则</p>}
+    {rules.data?.length===0 && <p>暂无限额规则</p>}
+    {rules.data?.map((rule)=><div className="row" key={rule.id}>
+      <strong>{rule.name}</strong><span>{dimensions[rule.dimension]} · {rule.value}</span>
+      <button disabled={busy} onClick={()=>setEditing(rule)}>编辑</button>
+      <button disabled={busy} onClick={()=>void run(async()=>{
+        await desktop('process_limit_rule_delete',{id:rule.id})
+        if(editing && editing!=='new' && editing.id===rule.id) setEditing(null)
+        await rules.refetch()
+      })}>删除</button>
+    </div>)}
+    {editing ? <form className="row" key={editing==='new'?'new':editing.id} onSubmit={save}>
+      <RuleFields rule={editing==='new'?undefined:editing}/>
+      <LimitFields limits={editing==='new'?undefined:editing.limits}/>
+      <button type="button" disabled={busy} onClick={()=>setEditing(null)}>取消编辑</button>
+      <button className="primary" disabled={busy}>保存规则</button>
+    </form> : <button disabled={busy} onClick={()=>setEditing('new')}>新增规则</button>}
+  </dialog>
+}
+
+function Limits({process}: {process:Selected}) {
+  const {boot,state:{control}} = useDesktop()
+  const linux = boot.platform==='Linux'
+  const {run,busy,error} = useOperation()
+  const [plan,setPlan] = useState<ProcessLimits | 'clear' | null>(null)
+  const [persist,setPersist] = useState(false)
+  const ruleForm = useRef<HTMLFormElement>(null)
+  const caps = control.capabilities
+  const managed = control.managed.find((item)=>item.key[0]===process.key[0] && item.key[1]===process.key[1])
+  const match = managed?.active ? managed.rule : null
+  function preview(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setPersist(false)
+    setPlan(readLimits(new FormData(event.currentTarget)))
   }
   return <Panel title="cgroup v2 限额">
     <p className="muted">{caps.reason || caps.scope}</p>
     <p className="muted">内存硬限额可能触发内核 OOM。I/O 限额按指定块设备计算。</p>
+    {match ? <p role="status">命中规则：{match.name}（{dimensions[match.dimension]}）</p>
+      : managed?.active && <p role="status">当前进程使用临时限额</p>}
     <form className="row" onSubmit={preview}>
-      <input type="number" name="cpu" aria-label="CPU 核心当量" placeholder="CPU 核心当量" min="0.01" step="0.01" disabled={!caps.cpu}/>
-      <input type="number" name="memory" aria-label="内存 MiB" placeholder="内存 MiB" min="1" disabled={!caps.memory}/>
-      <label><input type="checkbox" name="hard" disabled={!caps.memory}/> 硬限额</label>
-      <input name="device" aria-label="设备 major:minor" placeholder="设备 major:minor" pattern="[0-9]+:[0-9]+" disabled={!caps.io}/>
-      <input type="number" name="read" aria-label="读取 MiB/s" placeholder="读取 MiB/s" min="1" disabled={!caps.io}/>
-      <input type="number" name="write" aria-label="写入 MiB/s" placeholder="写入 MiB/s" min="1" disabled={!caps.io}/>
+      <LimitFields caps={caps} linux={linux}/>
       <button disabled={busy||!(caps.cpu||caps.memory||caps.io)}>预览限额</button>
-      <button type="button" disabled={busy||!active} onClick={()=>setPlan('clear')}>清除限额</button>
+      <button type="button" disabled={busy||!managed?.active} onClick={()=>setPlan('clear')}>清除限额</button>
     </form>
     <ErrorNotice error={!plan && error}/>
-    {plan && <Confirm title="确认资源限额" confirm={plan==='clear'?'确认清除':'确认应用'} busy={busy} close={()=>setPlan(null)} onConfirm={()=>void run(async()=>{
-      if (plan==='clear') await desktop('process_limit_clear',{key:process.key,confirmed:true})
-      else await desktop('process_limit_apply',plan)
-      setPlan(null)
-    })}>
+    {plan && <Confirm title="确认资源限额" confirm={plan==='clear'?'确认清除':persist?'保存规则':'确认应用'} busy={busy}
+      close={()=>setPlan(null)} onConfirm={()=>void run(async()=>{
+        if (plan==='clear') await desktop('process_limit_clear',{key:process.key,confirmed:true})
+        else if (persist) {
+          const form = ruleForm.current!
+          if (!form.reportValidity()) return
+          await desktop('process_limit_rule_save',readRule(new FormData(form),plan))
+        } else await desktop('process_limit_apply',{...plan,key:process.key,confirmed:true})
+        setPlan(null)
+      })}>
       <p>{process.name} · PID {process.key[0]}</p><p>{caps.scope}</p>
-      {plan!=='clear' && <p>CPU {plan.cpu_cores??'—'} 核 · 内存 {formatBytes(plan.memory_bytes)}{plan.hard_memory?'（硬限额）':''} · 设备 {plan.device??'—'} · 读 {formatBytes(plan.read_bps)}/s · 写 {formatBytes(plan.write_bps)}/s</p>}
+      {plan!=='clear' && <>
+        {linux ? <p>CPU {plan.cpu_cores??'—'} 核 · 权重 {plan.cpu_weight??'—'} · 内存软限额 {formatBytes(plan.memory_high)} · 硬限额 {formatBytes(plan.memory_max)}</p>
+          : <p>CPU {plan.cpu_cores??'—'} 核 · 内存 {formatBytes(plan.memory_bytes)}{plan.hard_memory?'（硬限额）':''}</p>}
+        <p>设备 {plan.device??'—'} · 读 {formatBytes(plan.read_bps)}/s · 写 {formatBytes(plan.write_bps)}/s</p>
+        {linux && <label className="row"><input type="checkbox" checked={persist} onChange={(event)=>setPersist(event.target.checked)}/>保存为持久化规则</label>}
+        {persist && <>
+          <form className="row" ref={ruleForm} onSubmit={(event)=>event.preventDefault()}>
+            <RuleFields rule={{name:process.name,value:process.name}}/>
+          </form>
+          <p className="muted">规则会在进程刷新时自动应用，当前进程的临时覆盖优先。</p>
+        </>}
+      </>}
       <ErrorNotice error={error}/>
     </Confirm>}
   </Panel>
@@ -106,7 +213,8 @@ function ProcessDetails({process}: {process:Selected}) {
 }
 
 export function MemoryPage() {
-  const {state:{memory}} = useDesktop()
+  const {boot,state:{memory}} = useDesktop()
+  const [rulesOpen,setRulesOpen] = useState(false)
   const {run,busy,error} = useOperation()
   const [page,setPage] = useState(0)
   const [query,setQuery] = useState('')
@@ -125,6 +233,8 @@ export function MemoryPage() {
   const processIcons = new Map(icons.flatMap(({data})=>
     Object.entries(data?.icons??{}).map(([key,src])=>[key.split(':').map(Number).join(':'),src] as const)))
   return <><h1>内存监测</h1><p className="muted">每秒采样 · 物理内存 {formatBytes(memory.total)} · 可用 {formatBytes(memory.available)} · {memory.process_count} 个进程</p>
+    {boot.platform==='Linux' && <button onClick={()=>setRulesOpen(true)}>管理限额规则</button>}
+    {rulesOpen && <RuleDrawer close={()=>setRulesOpen(false)}/>}
     <div className="columns"><Panel title="进程">
       <div className="row"><input value={query} onChange={(event)=>{setQuery(event.target.value);setPage(0)}} placeholder="搜索进程或 PID" aria-label="搜索进程或 PID"/>
         <select value={sort} onChange={(event)=>{setSort(event.target.value);setPage(0)}} aria-label="进程排序"><option value="rss">RSS</option><option value="pid">PID</option><option value="name">名称</option></select>

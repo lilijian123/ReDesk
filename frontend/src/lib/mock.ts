@@ -1,4 +1,4 @@
-import type { Action, Boot, Dependency, DesktopState, FileRow, FileState, Key, LongTraceSession, Preview, Receipt, Residues, Root, Transport, VaultPreview, Workspace } from './contracts'
+import type { Action, Boot, Dependency, DesktopState, FileRow, FileState, Key, LimitRule, LimitRuleDraft, LongTraceSession, Preview, Receipt, Residues, Root, Transport, VaultPreview, Workspace } from './contracts'
 
 const sample: FileRow = {id:'demo-log', name:'sample.log', path:'/home/demo/Downloads/sample.log', bytes:16384, risk:'low', reason:'演示日志', readonly:false, group:'logs'}
 const key: Key = [4242, 1700000000]
@@ -20,6 +20,23 @@ export function createMock(): Transport {
   const rows: Partial<Record<Workspace, FileRow[]>> = {}
   const reports: Partial<Record<Workspace, Receipt[]>> = {}
   const previews: Partial<Record<Workspace, Preview>> = {}
+  const ruleStorage = 'redesk-preview-limit-rules'
+  const storage = typeof window === 'undefined' ? undefined : window.localStorage
+  let rules: LimitRule[] = JSON.parse(storage?.getItem(ruleStorage) ?? '[]')
+  let manualLimit: boolean | undefined
+  function ruleState() {
+    const processName = 'redesk-demo'
+    const executable = '/usr/bin/redesk-demo'
+    const command = executable + ' --demo'
+    const match = [...rules].reverse().sort((a,b)=>
+      ['cmdline','name','exe'].indexOf(b.dimension)-['cmdline','name','exe'].indexOf(a.dimension)
+      || b.updated_at-a.updated_at).find((rule)=>
+      rule.dimension==='exe' ? rule.value===executable :
+      rule.dimension==='name' ? rule.value===processName : command.includes(rule.value))
+    if (manualLimit !== undefined) state.control.managed = [{key,active:manualLimit,rule:null}]
+    else state.control.managed = match ? [{key,active:true,rule:{id:match.id,name:match.name,
+      dimension:match.dimension,updated_at:match.updated_at}}] : []
+  }
   let serial = 0
   const apt: Dependency = {id:'apt:demo',name:'demo-tools',source:'APT',config_only:false,orphan:true,keep:false,
     uninstall_available:true,dependency_status:'known',dependencies:[],reverse_dependencies:[]}
@@ -49,6 +66,7 @@ export function createMock(): Transport {
       case 'python_env_rows': return {total:0,rows:[]}
       case 'python_env_preview': case 'python_env_recycle': throw new Error('浏览器示例没有可回收的 Python 环境')
       case 'state': {
+        ruleState()
         for (const active of state.long_trace.sessions) {
           if (active.status!=='running') continue
           const elapsed = Math.floor(Date.now()/1000-(active.started_at??0))
@@ -238,7 +256,35 @@ export function createMock(): Transport {
       case 'ai_request': return {messages:[{role:'user',content:'演示摘要'}]}
       case 'ai_cancel': state.ai.busy = false; return state.ai
       case 'demo': state.demo = {running:Boolean(data.enabled),path:'/tmp/redesk-demo'}; return state.demo
-      case 'scan_cancel': case 'duplicates_cancel': case 'process_limit_apply': case 'process_limit_clear': return null
+      case 'process_limit_rules': return rules
+      case 'process_limit_rule_save': {
+        const draft = data as LimitRuleDraft
+        const value = draft.value.trim()
+        if (!draft.name.trim() || !value) throw new Error('请填写规则名称和匹配值')
+        if (draft.dimension==='exe' && !value.startsWith('/')) throw new Error('请输入可执行文件的绝对路径')
+        const {cpu_cores,cpu_weight,memory_high,memory_max,memory_bytes,read_bps,write_bps,device} = draft.limits
+        if ([cpu_cores,cpu_weight,memory_high,memory_max,memory_bytes,read_bps,write_bps].every((limit)=>limit==null))
+          throw new Error('至少填写一个资源限制')
+        if (memory_high!=null && memory_max!=null && memory_high>memory_max) throw new Error('内存软限额不能超过硬限额')
+        if ((read_bps!=null || write_bps!=null) && !/^[0-9]+:[0-9]+$/.test(device??''))
+          throw new Error('I/O 限制需选择 major:minor 形式的真实块设备')
+        if (draft.id && !rules.some((rule)=>rule.id===draft.id)) throw new Error('规则不存在')
+        const next = {...draft,name:draft.name.trim(),value,id:draft.id??crypto.randomUUID(),updated_at:Date.now()/1000}
+        rules = [...rules.filter((rule)=>rule.id!==next.id),next]
+        storage?.setItem(ruleStorage, JSON.stringify(rules))
+        return next
+      }
+      case 'process_limit_rule_delete':
+        if (!rules.some((rule)=>rule.id===data.id)) throw new Error('规则不存在')
+        rules = rules.filter((rule)=>rule.id!==data.id)
+        storage?.setItem(ruleStorage, JSON.stringify(rules))
+        return null
+      case 'process_limit_apply':
+      case 'process_limit_clear':
+        manualLimit = action==='process_limit_apply'
+        ruleState()
+        return state.control
+      case 'scan_cancel': case 'duplicates_cancel': return null
       default: throw new Error('浏览器 Mock 尚未提供该操作')
     }
   }
