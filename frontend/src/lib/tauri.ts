@@ -35,15 +35,24 @@ export async function pickTraceFile() {
   return open({directory: false, multiple: false})
 }
 
+function downloadPreview(contents:string, name:string) {
+  const url = URL.createObjectURL(new Blob([contents], {type:'text/plain'}))
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = name
+  anchor.click()
+  setTimeout(()=>URL.revokeObjectURL(url),1000)
+  return name
+}
+
 export async function exportTrace(key: Key, device: string): Promise<{path: string; count: number} | null> {
   if (!isTauri()) {
-    const url = URL.createObjectURL(new Blob(['0 0 100 8 1\n'], {type: 'text/plain'}))
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = 'io-demo.trace'
-    anchor.click()
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
-    return {path: anchor.download, count: 1}
+    return {path:downloadPreview('0 0 100 8 1\n','io-demo.trace'),count:1}
   }
   return invoke('export_trace', {key, device})
+}
+
+export async function exportFio(id:string, device:string, directory:string): Promise<string|null> {
+  if (!isTauri()) return downloadPreview(await desktop('long_trace_fio_text',{id,device,directory}),'workload-demo.fio')
+  return invoke('export_fio',{id,device,directory})
 }

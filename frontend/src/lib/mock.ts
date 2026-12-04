@@ -1,4 +1,4 @@
-import type { Action, Boot, Dependency, DesktopState, FileRow, FileState, GrowthEvent, Key, LimitRule, LimitRuleDraft, MatrixTarget, LongTraceSession, PressureGuardConfig, Preview, Receipt, Residues, Root, TraceFeatures, Transport, VaultPreview, Workspace } from './contracts'
+import type { Action, Boot, Dependency, DesktopState, FioProfile, FileRow, FileState, GrowthEvent, Key, LimitRule, LimitRuleDraft, MatrixTarget, LongTraceSession, PressureGuardConfig, Preview, Receipt, Residues, Root, TraceFeatures, Transport, VaultPreview, Workspace } from './contracts'
 
 const sample: FileRow = {id:'demo-log', name:'sample.log', path:'/home/demo/Downloads/sample.log', bytes:16384, risk:'low', reason:'演示日志', readonly:false, group:'logs'}
 const key: Key = [4242, 1700000000]
@@ -133,6 +133,25 @@ export function createMock(): Transport {
         }
         state.long_trace.sessions.unshift(session)
         return state.long_trace
+      }
+      case 'long_trace_fio_profile':
+      case 'long_trace_fio_text': {
+        const session=state.long_trace.sessions.find((item)=>item.id===data.id)
+        if (!session || session.status!=='stopped' || !session.devices.includes(String(data.device)) || !session.bytes_written)
+          throw new Error('所选会话没有可用于 fio 的已停止采集')
+        const requests=session.read_count+session.write_count
+        const read=100*session.read_count/requests
+        const profile:FioProfile={device:String(data.device),requests,read_percent:read,rwmixread:Math.round(read),
+          rw:'randrw',sequential_percent:25,percentage_random:75,compared_pairs:requests-1,late_requests:0,
+          block_sizes:[{bytes:4096,requests}],fio_block_sizes:[{bytes:4096,percent:100}],
+          avg_iodepth:1.25,depth_basis:'D',iodepth:1,size_bytes:1024**3,runtime_seconds:30}
+        if (action==='long_trace_fio_profile') return profile
+        if (typeof data.directory!=='string' || !data.directory.startsWith('/') || /[\r\n:#;$]/.test(data.directory))
+          throw new Error('请选择有效的测试目录')
+        return ['[global]','ioengine=libaio','direct=1','numjobs=1','directory='+data.directory,
+          'filename_format=redesk-fio-demo-'+crypto.randomUUID()+'.$jobnum.$filenum','rw=randrw',
+          'percentage_random=75','rwmixread='+profile.rwmixread,'bssplit=4096/100','iodepth=1','size=1g',
+          'runtime=30','time_based=1','unlink=1','','[redesk-workload]',''].join('\n')
       }
       case 'long_trace_stop': case 'long_trace_convert': case 'long_trace_open': {
         const session = state.long_trace.sessions.find((value)=>value.id===data.id)

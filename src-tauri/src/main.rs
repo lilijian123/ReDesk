@@ -2,6 +2,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     io::Write,
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
@@ -72,28 +73,24 @@ async fn desktop_call(
     reply
 }
 
-#[tauri::command]
-async fn export_trace(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, Arc<Sidecar>>,
-    key: Value,
-    device: String,
-) -> Result<Option<Value>, String> {
-    let reply = state
-        .request("_trace_text", json!({"key": key, "device": device}))
-        .await?;
-    let contents = reply.get("data").and_then(Value::as_str).ok_or_else(|| {
+fn export_contents(reply: &Value) -> Result<&str, String> {
+    reply.get("data").and_then(Value::as_str).ok_or_else(|| {
         reply
             .get("error")
             .and_then(Value::as_str)
-            .unwrap_or("无法导出追踪")
+            .unwrap_or("无法生成导出内容")
             .to_string()
-    })?;
-    let dialog = app
-        .dialog()
-        .file()
-        .add_filter("MQSim trace", &["trace"])
-        .set_file_name("io.trace");
+    })
+}
+
+async fn save_export(
+    app: &tauri::AppHandle,
+    contents: &str,
+    label: &str,
+    extension: &str,
+    name: &str,
+) -> Result<Option<PathBuf>, String> {
+    let dialog = app.dialog().file().add_filter(label, &[extension]).set_file_name(name);
     let selected = tauri::async_runtime::spawn_blocking(move || dialog.blocking_save_file())
         .await
         .map_err(|error| error.to_string())?;
@@ -108,7 +105,37 @@ async fn export_trace(
         .map_err(|error| error.to_string())?;
     file.write_all(contents.as_bytes())
         .map_err(|error| error.to_string())?;
-    Ok(Some(json!({"path": path, "count": contents.lines().count()})))
+    Ok(Some(path))
+}
+
+#[tauri::command]
+async fn export_trace(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<Sidecar>>,
+    key: Value,
+    device: String,
+) -> Result<Option<Value>, String> {
+    let reply = state
+        .request("_trace_text", json!({"key": key, "device": device}))
+        .await?;
+    let contents = export_contents(&reply)?;
+    let path = save_export(&app, contents, "MQSim trace", "trace", "io.trace").await?;
+    Ok(path.map(|path| json!({"path": path, "count": contents.lines().count()})))
+}
+
+#[tauri::command]
+async fn export_fio(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<Sidecar>>,
+    id: String,
+    device: String,
+    directory: String,
+) -> Result<Option<PathBuf>, String> {
+    let reply = state
+        .request("long_trace_fio_text", json!({"id": id, "device": device, "directory": directory}))
+        .await?;
+    let contents = export_contents(&reply)?;
+    save_export(&app, contents, "fio 配置", "fio", "workload.fio").await
 }
 
 fn main() {
@@ -122,7 +149,7 @@ fn main() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(Arc::new(Sidecar::default()))
-        .invoke_handler(tauri::generate_handler![desktop_call, export_trace])
+        .invoke_handler(tauri::generate_handler![desktop_call, export_trace, export_fio])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let bridge = window.state::<Arc<Sidecar>>();

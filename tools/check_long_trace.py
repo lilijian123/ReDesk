@@ -11,6 +11,7 @@ from unittest.mock import patch
 from src.desktop.settings import DesktopSettings
 from src.platforms.linux.trace_features import QueueDepth, TraceFeatures
 from src.platforms.linux.long_trace import LongTraceService, NativeRecords, _capture, _export, _ingest_export, _write_state
+from src.platforms.linux.long_trace_records import extract_fio_profile, render_fio
 
 
 def record(stamp, sector, direction, device, payload=b'', stage=7):
@@ -74,6 +75,39 @@ def test_queue_depth_weights_time_and_uses_one_start_stage_per_device():
     assert native['max_qd'] == 1 and abs(native['avg_qd'] - .5) < 1e-9
 
 
+def test_fio_profile_filters_device_and_orders_requests():
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        raw = directory / 'capture.blktrace'
+        device = 8 << 20
+        raw.write_bytes(b''.join(record(stamp, sector, direction, number, stage=stage)
+                                 for stamp, sector, direction, number, stage in (
+            (20, 108, 2, device, 7), (0, 100, 1, device, 7), (10, 48, 1, device+16, 7),
+            (30, 500, 1, device, 7), (40, 100, 1, device, 8),
+            (50, 108, 2, device, 8), (60, 500, 1, device, 8),
+        )))
+        profile = extract_fio_profile(raw, device)
+        assert profile['requests'] == 3
+        assert profile['read_percent'] == 2/3*100
+        assert profile['sequential_percent'] == 50
+        assert profile['block_sizes'] == [{'bytes': 4096, 'requests': 3}]
+        assert abs(profile['avg_iodepth'] - 5/3) < 1e-9 and profile['depth_basis'] == 'D'
+        config = render_fio(profile, str(directory))
+        assert 'rw=randrw\n' in config and 'rwmixread=67\n' in config
+        assert 'percentage_random=50\n' in config and 'iodepth=2\n' in config
+        assert 'bssplit=4096/100\n' in config and 'directory='+str(directory) in config
+
+        filtered = extract_fio_profile(raw, device, pid=42, cutoff=20)
+        assert filtered['requests'] == 2 and filtered['sequential_percent'] == 100
+
+    try:
+        render_fio(profile, '/tmp/test\nfilename=/dev/sda')
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('Unsafe fio job path was accepted')
+
+
 def test_disk_guard():
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
@@ -115,6 +149,7 @@ def test_disk_guard():
 def main():
     test_features_are_bounded_and_count_the_complete_stream()
     test_queue_depth_weights_time_and_uses_one_start_stage_per_device()
+    test_fio_profile_filters_device_and_orders_requests()
     test_disk_guard()
     first = record(30, 96, 1, 8 << 20, b'data')
     second = record(10, 48, 2, 8 << 20)

@@ -14,6 +14,14 @@ export type QueueDepth = {basis:'D'|'I'|'Q'; window_seconds:number; avg_qd:numbe
 export type TraceFeatures = {reads:number; writes:number; sizes:number[]; queue_depth?:Record<string,QueueDepth>;
   lba:{seconds:number; device:string; sector:string; read:boolean}[]}
 export type BlockState = {features?:TraceFeatures|null; active: boolean; stopping: boolean; partial: boolean; status: string; count: number; devices: Record<string, number>; attributed_threads?: number; capture_devices?: string[]}
+export type FioProfile = {
+  device:string; requests:number; read_percent:number; rwmixread:number;
+  rw:'randrw'|'randread'|'randwrite'; sequential_percent:number|null;
+  percentage_random:number; compared_pairs:number; late_requests:number;
+  block_sizes:{bytes:number;requests:number}[]; fio_block_sizes:{bytes:number;percent:number}[];
+  avg_iodepth:number|null; depth_basis:'D'|'I'|'Q'|null; iodepth:number;
+  size_bytes:number; runtime_seconds:number;
+}
 export type LongTraceOptions = {
   stop_on_close: boolean; stop_on_target_exit: boolean; min_free_bytes?: number;
   buffer_kib?: number; buffer_count?: number;
@@ -127,6 +135,8 @@ export type Calls = {
   long_trace_start: [{pid:number|null; created:number|null; devices:string[]; directory:string; options:LongTraceOptions}, LongTraceState];
   long_trace_stop: [{id:string}, unknown];
   long_trace_convert: [{id:string}, unknown];
+  long_trace_fio_profile: [{id:string; device:string}, FioProfile];
+  long_trace_fio_text: [{id:string; device:string; directory:string}, string];
   long_trace_open: [{id:string; kind:'raw'|'mqsim'}, {path:string}];
   block_trace: [{key: Key; enabled: boolean; path?: string; whole_device?: boolean; pid_devices?: boolean; device_paths?: string[]}, BlockState | null];
   scan: [{workspace: Workspace; roots: string[]; kind: 'folder'; minimum?: number}, FileState];

@@ -1,4 +1,5 @@
 """Persistent Linux block capture, with a separate unprivileged worker."""
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,8 @@ from uuid import uuid4
 import psutil
 
 from ...core.processes import matching_process
-from .long_trace_records import NativeRecords, export_mqsim, ingest_export as _ingest_export
+from .long_trace_records import (NativeRecords, export_mqsim, extract_fio_profile,
+                                 ingest_export as _ingest_export, render_fio)
 from .trace_features import QUEUE_TRACE_FILTER, QueueDepth, TraceFeatures
 
 
@@ -63,6 +65,12 @@ def _launch(mode, state_path):
                    for number in (0, 1, 2)]
     pid = os.posix_spawn(command[0], command, environment, file_actions=descriptors, setpgroup=0)
     Thread(target=os.waitpid, args=(pid, 0), daemon=True).start()
+
+
+@lru_cache(maxsize=8)
+def _fio_profile(raw, revision, number, pid, cutoff, depth):
+    measured = {'avg_qd': depth[0], 'basis': depth[1]} if depth else None
+    return extract_fio_profile(raw, number, pid, cutoff, measured)
 
 
 class LongTraceService:
@@ -198,6 +206,26 @@ class LongTraceService:
                 _write_state(path, state)
                 raise
         return self.state()
+
+    def fio_profile(self, id, device):
+        state = _read_state(self._path(id))
+        if state['status'] != 'stopped' or state.get('dropped'):
+            raise ValueError('只支持已停止且没有报告事件丢失的采集')
+        if not isinstance(device, str) or device not in state['_device_numbers']:
+            raise ValueError('请选择该采集会话中的块设备')
+        raw = Path(state['directory']) / 'capture.blktrace'
+        info = raw.stat()
+        if not info.st_size or info.st_size != state['bytes_written']:
+            raise ValueError('原始采集为空或已变化，无法生成 fio 配置')
+        measured = (state.get('features') or {}).get('queue_depth', {}).get(device)
+        depth = (measured['avg_qd'], measured['basis']) if measured is not None else None
+        revision = info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+        profile = _fio_profile(raw, revision, state['_device_numbers'][device], state.get('pid'),
+                               state.get('_cutoff', 0), depth)
+        return {**profile, 'device': device}
+
+    def fio_text(self, id, device, directory):
+        return render_fio(self.fio_profile(id, device), directory)
 
     def shutdown(self):
         for session in self.state()['sessions']:

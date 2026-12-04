@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { FioExport } from './FioExport'
 import { TraceFeaturesCard } from '../components/TraceFeaturesCard'
 import { ErrorNotice, useDesktop, useOperation } from '../components/ui'
 import type { DesktopState, Key, ProcessRow } from '../lib/contracts'
@@ -231,6 +232,7 @@ export function CapturePage() {
             })}>打开 MQSim 目录</button>
           </div>
         </div>
+        {session && <FioExport key={session.id} session={session}/>}
       </div>
     </section>
   </div>

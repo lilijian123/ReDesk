@@ -1,15 +1,23 @@
-"""Decode the native Linux blk_io_trace v7 stream and export MQSim files."""
+"""Decode native Linux block traces for MQSim replay and fio workload profiles."""
+from collections import Counter
 from contextlib import closing
+from heapq import heappop, heappush
 import os
 from pathlib import Path
 import sqlite3
 import struct
+from uuid import uuid4
+
+from ...core.files import validate_cleanup_path
+from .trace_features import QueueDepth
 
 
 _MAGIC = 0x65617407
 _STRUCT = 'IIQQIIIIIHH'
 _BLOCK = 1024 * 1024
 _DEPTH_STAGES = {1: 'Q', 6: 'R', 7: 'D', 8: 'C', 12: 'I'}
+FIO_FILE_BYTES = 1024**3
+FIO_RUNTIME_SECONDS = 30
 
 
 class NativeRecords:
@@ -50,6 +58,100 @@ class NativeRecords:
             if code == 7 and (self.pid is None or (self.pid == pid and stamp <= self.cutoff)):
                 yield self.offset, stamp, device, sector, size, direction == 1
         self.pending = data[cursor:]
+
+
+def extract_fio_profile(raw, device, pid=None, cutoff=0, measured_depth=None):
+    """Estimate one device workload, comparing consecutive dispatches in issue-time order."""
+    depth = QueueDepth() if measured_depth is None else None
+
+    def on_depth(stamp, number, stage, sector, sectors, read):
+        if number == device:
+            depth.add(stamp, number, stage, sector, sectors, read)
+
+    decoder = NativeRecords(pid=pid, on_depth=on_depth if depth is not None else None)
+    decoder.cutoff = cutoff
+    sizes = Counter()
+    pending = []
+    reads = writes = sequential = pairs = late = 0
+    last_stamp = previous_end = None
+    latest = 0
+
+    def drain(watermark):
+        nonlocal last_stamp, previous_end, sequential, pairs, late
+        while pending and (pending[0][0] <= watermark or len(pending) > 32_768):
+            stamp, _, sector, size = heappop(pending)
+            if last_stamp is not None and stamp < last_stamp:
+                late += 1
+                previous_end = None
+                continue
+            if previous_end is not None:
+                pairs += 1
+                sequential += sector == previous_end
+            last_stamp, previous_end = stamp, sector + size // 512
+
+    with raw.open('rb') as source:
+        while chunk := source.read(_BLOCK):
+            for offset, stamp, number, sector, size, read in decoder.feed(chunk):
+                if number != device:
+                    continue
+                sizes[size] += 1
+                reads += read
+                writes += not read
+                latest = max(latest, stamp)
+                heappush(pending, (stamp, offset, sector, size))
+                drain(latest - 250_000_000)
+    if decoder.pending:
+        raise ValueError('blktrace 文件末尾存在不完整记录')
+    drain(latest)
+    requests = reads + writes
+    if not requests:
+        raise ValueError('所选设备没有可用于 fio 的读写请求')
+    if depth is not None:
+        measured_depth = depth.snapshot(finished=True).get(device)
+    average = measured_depth['avg_qd'] if measured_depth else None
+    sequential_percent = sequential / pairs * 100 if pairs else None
+
+    # Round to 4 KiB alignment and keep the most common sizes for the generated job.
+    aligned = Counter()
+    for size, count in sizes.items():
+        aligned[min((size + 4095) // 4096 * 4096, 1024**2)] += count
+    typical = aligned.most_common(6)
+    total = sum(count for _, count in typical)
+    shares = [count * 100 // total for _, count in typical]
+    remainder = 100 - sum(shares)
+    for index in sorted(range(len(typical)), key=lambda i: -(typical[i][1] * 100 % total))[:remainder]:
+        shares[index] += 1
+
+    mix = round(reads / requests * 100)
+    return dict(requests=requests, read_percent=reads / requests * 100,
+                rwmixread=max(1, min(99, mix)) if reads and writes else mix,
+                rw='randrw' if reads and writes else 'randread' if reads else 'randwrite',
+                sequential_percent=sequential_percent, percentage_random=round(100 - (sequential_percent or 0)),
+                compared_pairs=pairs, late_requests=late,
+                block_sizes=[dict(bytes=size, requests=count) for size, count in sizes.most_common(6)],
+                fio_block_sizes=[dict(bytes=size, percent=share)
+                                 for (size, _), share in zip(typical, shares) if share],
+                avg_iodepth=average, depth_basis=measured_depth['basis'] if measured_depth else None,
+                iodepth=max(1, min(128, round(average))) if average is not None else 1,
+                size_bytes=FIO_FILE_BYTES, runtime_seconds=FIO_RUNTIME_SECONDS)
+
+
+def render_fio(profile, directory):
+    if (not isinstance(directory, str) or not Path(directory).is_absolute() or
+            directory != directory.strip() or any(char in directory for char in '\r\n\0:;$#\\')):
+        raise ValueError('测试目录需为绝对路径，不能包含 fio 配置分隔符')
+    target = validate_cleanup_path(directory)
+    if not target.is_dir() or not os.access(target, os.W_OK | os.X_OK):
+        raise ValueError('请选择可写的测试文件目录')
+    split = ':'.join(f"{item['bytes']}/{item['percent']}" for item in profile['fio_block_sizes'])
+    fields = ['[global]', 'ioengine=libaio', 'direct=1', 'numjobs=1', f'directory={target}',
+              'filename_format=redesk-fio-' + uuid4().hex + '.$jobnum.$filenum',
+              f"rw={profile['rw']}", f"percentage_random={profile['percentage_random']}",
+              f'bssplit={split}', f"iodepth={profile['iodepth']}", f"size={profile['size_bytes']}",
+              f"runtime={profile['runtime_seconds']}", 'time_based=1', 'unlink=1', 'group_reporting=1']
+    if profile['rw'] == 'randrw':
+        fields.append(f"rwmixread={profile['rwmixread']}")
+    return '\n'.join([*fields, '', '[redesk-workload]', ''])
 
 
 def ingest_export(database, source, total, progress, pid=None, cutoff=0):
