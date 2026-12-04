@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Confirm, ErrorNotice, Pagination, Panel, VirtualRows, useDesktop, useOperation } from '../components/ui'
-import type { Dependency, DependencyRow, Plan, Residues, VaultPreview } from '../lib/contracts'
+import type { Dependency, DependencyRow, Plan, ResidueConfidence, Residues, VaultPreview } from '../lib/contracts'
 import { formatBytes } from '../lib/format'
 import { desktop, pickFolder } from '../lib/tauri'
 
@@ -34,9 +34,15 @@ function AppScan() {
   </Panel>
 }
 
+const confidenceLabels = {high:'高置信度',medium:'中置信度',low:'低置信度'}
+
+function ConfidenceLabel({confidence}: {confidence: ResidueConfidence}) {
+  return <span className="residue-confidence" data-confidence={confidence}>{confidenceLabels[confidence]}</span>
+}
+
 function ResiduePanel({residues, update}: {residues:Residues;update:(value:Residues)=>void}) {
   const {busy,run,error} = useOperation()
-  const [chosen,setChosen] = useState<string[]>([])
+  const [chosen,setChosen] = useState(()=>residues.items.filter((item)=>item.confidence==='high').map((item)=>item.id))
   const [confirm,setConfirm] = useState(false)
   const [message,setMessage] = useState('')
   const items = residues.items.filter((item)=>chosen.includes(item.id))
@@ -45,12 +51,13 @@ function ResiduePanel({residues, update}: {residues:Residues;update:(value:Resid
     {!residues.items.length && <p>{residues.complete?'未发现已确认可回收的残留。':'本次残留核验未完成。'}</p>}
     <VirtualRows label="可回收残留" rows={residues.items} height={220} render={(item)=><div>
       <label className="row"><input type="checkbox" checked={chosen.includes(item.id)} onChange={()=>setChosen(chosen.includes(item.id)?chosen.filter((id)=>id!==item.id):[...chosen,item.id])}/>
+        <ConfidenceLabel confidence={item.confidence}/>
         <span title={item.path} className="truncate max-w-[45vw]">{item.path}</span> {formatBytes(item.bytes)}</label>
       <span className="muted">{item.owner} {item.evidence}</span></div>}/>
     {!!residues.review_only?.length && <details>
       <summary>需人工核对的路径（{residues.review_only.length} 项）</summary>
       <VirtualRows label="只读残留线索" rows={residues.review_only} height={220} render={(item)=><div>
-        <span title={item.path} className="truncate max-w-[45vw]">{item.path}</span><br/>
+        <ConfidenceLabel confidence={item.confidence}/> <span title={item.path} className="truncate max-w-[45vw]">{item.path}</span><br/>
         <span className="muted">{item.owner} · {item.evidence}</span>
       </div>}/>
     </details>}
@@ -60,7 +67,7 @@ function ResiduePanel({residues, update}: {residues:Residues;update:(value:Resid
       const result=await desktop('deps_residue_recycle',{token:residues.token,ids:chosen,confirmed:true})
       setMessage(result.message??'已处理残留');setConfirm(false);setChosen([]);update(result.residues)
     })}><p>经身份复核后，可回收的残留将移入应用回收站。</p>
-      <ul className="confirm-list">{items.map((item)=><li key={item.id}>{item.path}</li>)}</ul>
+      <ul className="confirm-list">{items.map((item)=><li key={item.id}><ConfidenceLabel confidence={item.confidence}/> {item.path}</li>)}</ul>
       <ErrorNotice error={error}/>
     </Confirm>}
   </Panel>

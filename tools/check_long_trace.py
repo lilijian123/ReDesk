@@ -2,10 +2,14 @@
 from pathlib import Path
 import sqlite3
 import struct
+import sys
 import tempfile
 import time
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from src.platforms.linux.long_trace import LongTraceService, NativeRecords, _export, _ingest_export, _write_state
+from src.desktop.settings import DesktopSettings
+from src.platforms.linux.long_trace import LongTraceService, NativeRecords, _capture, _export, _ingest_export, _write_state
 
 
 def record(stamp, sector, direction, device, payload=b''):
@@ -13,7 +17,46 @@ def record(stamp, sector, direction, device, payload=b''):
                        direction << 16 | 7, 42, device, 0, 0, len(payload)) + payload
 
 
+def test_disk_guard():
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        (directory / '.desktop-settings.json').write_text('{}', encoding='utf-8')
+        with patch('src.desktop.settings.ai.read_secret', return_value=''):
+            settings = DesktopSettings(directory)
+            assert settings.public()['long_trace_min_free_mib'] == 2048
+            settings.save(long_trace_min_free_mib=3072)
+            assert DesktopSettings(directory).public()['long_trace_min_free_mib'] == 3072
+
+        service = LongTraceService(directory)
+        with (patch('src.platforms.linux.long_trace.stat.S_ISBLK', return_value=True),
+              patch('src.platforms.linux.long_trace.Path.is_file', return_value=True),
+              patch('src.platforms.linux.long_trace._launch'),
+              patch('src.platforms.linux.long_trace.shutil.disk_usage', return_value=SimpleNamespace(free=4*2**30))):
+            session = service.start(None, None, ['/dev/null'], tmp, {'min_free_bytes': 2**30},
+                                    minimum_free_bytes=3072*1024**2)['sessions'][0]
+        assert session['options']['min_free_bytes'] == 3*2**30
+
+        state = {'directory': tmp, 'raw_path': str(directory / 'capture.blktrace'), 'pid': None,
+                 '_device_numbers': {}, 'device_stats': {}, 'target_alive': None, 'samples': [],
+                 'status': 'starting', 'reason': None, 'bytes_written': 0, 'options': {'min_free_bytes': 2**31,
+                 'stop_on_target_exit': False, 'stop_on_close': False},
+                 **dict.fromkeys(('read_count', 'write_count', 'read_bytes', 'write_bytes'), 0)}
+        raw = record(30, 96, 1, 8 << 20)
+        command = [sys.executable, '-c', 'import os, signal, sys, time; '
+                   f'data = bytes.fromhex({raw.hex()!r}); '
+                   'signal.signal(signal.SIGINT, lambda *_: (os.write(1, data), sys.exit(0))); '
+                   'os.write(1, data + data[:10]); time.sleep(5)']
+        with (patch('src.platforms.linux.long_trace._collector_command', return_value=command),
+              patch('src.platforms.linux.long_trace.shutil.disk_usage',
+                    side_effect=[SimpleNamespace(free=3*2**30), SimpleNamespace(free=2**30)])):
+            _capture(directory / 'state.json', state)
+        assert state['reason'] == 'low_disk' and state['status'] == 'stopped'
+        assert state['bytes_written'] == len(raw)
+        assert Path(state['raw_path']).read_bytes() == raw
+
+
 def main():
+    test_disk_guard()
     first = record(30, 96, 1, 8 << 20, b'data')
     second = record(10, 48, 2, 8 << 20)
     third = record(20, 32, 1, 8 << 20 | 16)

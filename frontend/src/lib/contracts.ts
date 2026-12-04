@@ -50,9 +50,12 @@ export type VaultPreview = {token: string; files: {path: string; bytes: number}[
 export type AppRow = {id: string; name: string; publisher: string; version: string; source: string; path: string}
 export type DependencyRow = {id: string; name: string; source: string; config_only: boolean; orphan: boolean; keep: boolean; present?: boolean; uninstall_available?: boolean; version?: string; path?: string}
 export type Dependency = DependencyRow & {dependencies: DependencyRow[]; reverse_dependencies: DependencyRow[]; dependency_status: string; is_dependency?: boolean}
-export type Residues = {token: string; complete: boolean; review_only?: {path:string; owner:string; evidence:string}[]; notes: string[]; items: {id: string; path: string; bytes: number; owner?: string; evidence?: string}[]}
+export type ResidueConfidence = 'high' | 'medium' | 'low'
+type ResiduePath = {path: string; owner?: string; evidence?: string; confidence: ResidueConfidence}
+export type Residues = {token: string; complete: boolean; review_only?: ResiduePath[]; notes: string[];
+  items: (ResiduePath & {id: string; bytes: number})[]}
 export type Plan = {token: string; source?: string; registered_files?: {package:string; path:string; kind:string}[]; file_list_complete?: boolean; notes?: string[]; changes?: string[]; affected?: DependencyRow[]; message?: string; permission?: string}
-export type Boot = {theme: Theme; model: string; models: string[]; has_key: boolean; settings_error: string; platform: string; home: string; app_sources: string[]}
+export type Boot = {theme: Theme; model: string; models: string[]; has_key: boolean; settings_error: string; long_trace_min_free_mib: number; platform: string; home: string; app_sources: string[]}
 export type DesktopState = {
   memory: {selected: Selected | null; total: number; available: number; percent: number | null; process_count: number};
   python_environments: PythonEnvironmentState;
@@ -120,8 +123,9 @@ export type Calls = {
   portable_register: [{path: string; name: string; dependencies: string[] | null; is_dependency: boolean}, DependencyRow];
   portable_keep: [{id: string; keep: boolean}, unknown];
   portable_preview: [{id: string}, VaultPreview];
-  settings_save: [{theme?: Theme; model?: string; key?: string}, Pick<Boot, "theme" | "model" | "models" | "has_key" | "settings_error">];
-  settings_clear_key: [undefined, Pick<Boot, "theme" | "model" | "models" | "has_key" | "settings_error">];
+  settings_save: [{theme?: Theme; model?: string; key?: string; long_trace_min_free_mib?: number},
+    Omit<Boot, 'platform' | 'home' | 'app_sources'>];
+  settings_clear_key: [undefined, Omit<Boot, 'platform' | 'home' | 'app_sources'>];
   ai: [{mode: 'analyze' | 'predict' | 'cleanup'; file?: FileAi}, unknown];
   ai_request: [{request: number}, {messages: {role: string; content: string}[]}];
   ai_cancel: [undefined, unknown];

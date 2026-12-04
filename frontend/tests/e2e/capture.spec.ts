@@ -17,3 +17,16 @@ test('capture remains visible after navigating and can be converted', async ({pa
   await page.getByRole('button',{name:'转换为 MQSim'}).click()
   await expect(page.getByText(/转换完成 · [1-9]/)).toBeVisible()
 })
+
+test('saved capture reserve becomes the minimum for new sessions', async ({page}) => {
+  await page.goto('/#/settings')
+  const reserve=page.getByLabel('最低磁盘预留空间（MiB）')
+  await expect(reserve).toHaveValue('2048')
+  await reserve.fill('3072')
+  await page.getByRole('button',{name:'保存采集设置'}).click()
+  await expect(page.getByText('采集预留空间已保存')).toBeVisible()
+  await page.getByRole('link',{name:'进程 I/O 采集',exact:true}).click()
+  const minimum=page.getByLabel('预留空间 MiB')
+  await expect(minimum).toHaveValue('3072')
+  await expect(minimum).toHaveAttribute('min','3072')
+})

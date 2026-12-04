@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { unwrap } from '../src/lib/tauri'
 import { createMock } from '../src/lib/mock'
 import { usePreferences } from '../src/lib/store'
@@ -21,6 +21,20 @@ describe('React desktop', () => {
   it('caps displayed AI text at 180 characters and three lines', () => {
     expect(formatAiReply('一\n二\n三\n四')).toBe('一\n二\n三')
     expect(Array.from(formatAiReply('😀'.repeat(181)))).toHaveLength(180)
+  })
+  it('stops a mock capture when the output disk reaches its reserve', async () => {
+    vi.useFakeTimers()
+    try {
+      const mock = createMock()
+      const min_free_bytes = 18*1024**3-1
+      await mock('long_trace_start', {pid:null,created:null,devices:['/dev/sda'],directory:'/tmp',
+        options:{stop_on_close:false,stop_on_target_exit:false,min_free_bytes}})
+      vi.advanceTimersByTime(1000)
+      const state = await mock('state')
+      expect(state.long_trace.sessions[0]).toMatchObject({status:'stopped',reason:'low_disk'})
+    } finally {
+      vi.useRealTimers()
+    }
   })
   it('requires a scan and a single-use cleanup preview', async () => {
     const mock = createMock()

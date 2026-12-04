@@ -130,8 +130,10 @@ class DesktopApi:
         if action.startswith('long_trace_'):
             if self._long_trace is None:
                 raise ValueError('长时块采集仅支持 Linux')
-            operations = {'long_trace_start': self._long_trace.start,
-                          'long_trace_stop': self._long_trace.stop,
+            if action == 'long_trace_start':
+                minimum = self._settings.public()['long_trace_min_free_mib'] * 1024**2
+                return self._long_trace.start(**data, minimum_free_bytes=minimum)
+            operations = {'long_trace_stop': self._long_trace.stop,
                           'long_trace_convert': self._long_trace.convert,
                           'long_trace_devices': self._long_trace_devices,
                           'long_trace_open': self._long_trace_open}

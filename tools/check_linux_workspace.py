@@ -10,6 +10,7 @@ from unittest.mock import patch
 from src.core.batch import scan_batch
 from src.core.cleanup import classify_cleanup
 from src.core.files import prepare_cleanup, scan_directory
+from src.desktop.dependencies import ResiduePreview
 from src.desktop.directory_governance import DirectoryService
 from src.desktop.files import FileService
 from src.platforms.linux.block_trace import mqsim_text, parse_blktrace
@@ -17,6 +18,19 @@ from src.platforms.linux.block_trace import mqsim_text, parse_blktrace
 
 @skipUnless(sys.platform == 'linux', 'Linux integration')
 class LinuxWorkspaceTests(TestCase):
+    def test_residue_confidence_keeps_review_paths_out_of_recycle(self):
+        def entry(path):
+            return dict(path=path, owner='example-app', evidence='fixture', identity=(1, 2, 3))
+        paths = ['/etc/example-app/settings.ini',
+                 '/var/example-app/plugins/example.so',
+                 '/home/demo/Documents/example.txt']
+        preview = ResiduePreview([entry(path) for path in paths], [], review_only=[
+            entry('/usr/lib/example-app/runtime.so'), entry('/home/demo/.config/example-app')])
+        public = preview.public()
+        self.assertEqual([item['confidence'] for item in public['items']], ['high', 'medium', 'low'])
+        self.assertEqual([item['confidence'] for item in public['review_only']], ['medium', 'low'])
+        self.assertEqual(len(preview.entries), 3)
+
     def test_parallel_records_and_model_migration_class(self):
         with TemporaryDirectory() as base:
             root = Path(base)

@@ -53,7 +53,8 @@ function ThroughputChart({session, metric}: {session?: Session; metric: 'bytes'|
 }
 
 export function CapturePage() {
-  const {state} = useDesktop()
+  const {boot,state} = useDesktop()
+  const minimumMiB = boot.long_trace_min_free_mib
   const {busy, run, error} = useOperation()
   const [search, setSearch] = useState('')
   const [target, setTarget] = useState<Pick<ProcessRow, 'key' | 'name'> | null>(state.memory.selected)
@@ -80,7 +81,7 @@ export function CapturePage() {
   const activeElapsed = active?.started_at == null ? 0 : Date.now() / 1000 - active.started_at
   const rawRate = active && activeElapsed > 0 ? active.bytes_written / activeElapsed : 0
   const timeToReserve = active?.free_bytes != null && rawRate > 0
-    ? Math.max(0, active.free_bytes - (active.options.min_free_bytes ?? 512 * 1024 ** 2)) / rawRate : null
+    ? Math.max(0, active.free_bytes - (active.options.min_free_bytes ?? minimumMiB * 1024 ** 2)) / rawRate : null
 
   function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -147,7 +148,8 @@ export function CapturePage() {
         <div className="capture-options">
           <label><input name="stop_on_target_exit" type="checkbox" defaultChecked disabled={!target}/> 进程退出时停止</label>
           <label><input name="stop_on_close" type="checkbox"/> 关闭应用时停止</label>
-          <label>预留空间 <input name="min_free_mib" aria-label="预留空间 MiB" type="number" min="16" step="1" defaultValue="512" required/> MiB</label>
+          <label>预留空间 <input key={minimumMiB} name="min_free_mib" aria-label="预留空间 MiB" type="number"
+            min={minimumMiB} max={2**43-1} step="1" defaultValue={minimumMiB} required/> MiB</label>
           <label>缓冲区 <input name="buffer_kib" aria-label="缓冲区 KiB" type="number" min="4" max="4096" defaultValue="512" required/> KiB</label>
           <label>缓冲区数 <input name="buffer_count" aria-label="缓冲区数" type="number" min="2" max="32" defaultValue="4" required/></label>
         </div>
@@ -184,6 +186,10 @@ export function CapturePage() {
           <div><dt>目标进程</dt><dd>{session?.target_alive == null ? '—' : session.target_alive ? '运行中' : session.status==='running' ? '已退出 · 设备采集继续' : '已退出'}</dd></div>
           <div><dt>结束原因</dt><dd>{session?.reason ? stopReason[session.reason] ?? session.reason : '—'}</dd></div>
         </dl>
+        {session?.reason==='low_disk' && <p role="alert" className="warning">
+          输出分区可用空间已达到 {formatBytes(session.options.min_free_bytes)} 停止阈值，
+          {session.status==='stopping' ? '正在停止采集。' : '已结束采集。'}
+        </p>}
       </div>
     </section>
 

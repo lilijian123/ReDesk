@@ -34,12 +34,18 @@ class DesktopSettings:
         self._lock = threading.RLock()
         self._theme, self._model, self._key, self._error = 'light', ai.MODELS[0], '', ''
         self._rules = []
+        self._long_trace_min_free_mib = 2048
         try:
             if self._path.exists():
                 values = json.loads(self._path.read_text(encoding='utf-8'))
                 if not isinstance(values, dict): raise ValueError('无效的本地配置')
                 self._theme = values.get('theme', 'light')
                 self._model = values.get('model', ai.MODELS[0])
+                min_free = values.get('long_trace_min_free_mib', 2048)
+                if type(min_free) is int and 16 <= min_free < 2**43:
+                    self._long_trace_min_free_mib = min_free
+                else:
+                    self._error = '磁盘预留空间配置无效，已使用默认值。'
                 rules = []
                 for rule in values.get('process_limit_rules', []):
                     id, stamp = rule['id'], rule['updated_at']
@@ -66,34 +72,40 @@ class DesktopSettings:
     def public(self):
         with self._lock:
             return {'theme': self._theme, 'model': self._model, 'models': list(ai.MODELS),
-                    'has_key': bool(self._key), 'settings_error': self._error}
+                    'has_key': bool(self._key), 'settings_error': self._error,
+                    'long_trace_min_free_mib': self._long_trace_min_free_mib}
 
     def credentials(self):
         with self._lock:
             return self._key, self._model
 
-    def save(self, theme=None, model=None, key=None):
+    def save(self, theme=None, model=None, key=None, long_trace_min_free_mib=None):
         with self._lock:
             theme = self._theme if theme is None else theme
             model = self._model if model is None else model
             if theme not in ('dark', 'light') or model not in ai.MODELS:
                 raise ValueError('无效的主题或模型')
+            min_free = self._long_trace_min_free_mib if long_trace_min_free_mib is None else long_trace_min_free_mib
+            if type(min_free) is not int or not 16 <= min_free < 2**43:
+                raise ValueError('磁盘预留空间必须是至少 16 MiB 的整数')
             if key is not None and key.strip():
                 validated = ai.validate_key(key)
                 ai.store_secret(validated)
                 self._key = validated
-            self._write(theme, model, self._rules)
+            self._write(theme, model, self._rules, min_free)
+            self._long_trace_min_free_mib = min_free
             self._theme, self._model, self._error = theme, model, ''
             return self.public()
 
-    def _write(self, theme, model, rules):
+    def _write(self, theme, model, rules, min_free):
         self._root.mkdir(parents=True, exist_ok=True)
         temporary = None
         try:
             with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=self._root,
                     prefix='.desktop-settings.', suffix='.tmp', delete=False) as stream:
                 temporary = Path(stream.name)
-                json.dump({'theme': theme, 'model': model, 'process_limit_rules': rules}, stream)
+                json.dump({'theme': theme, 'model': model, 'process_limit_rules': rules,
+                           'long_trace_min_free_mib': min_free}, stream)
             os.replace(temporary, self._path)
         finally:
             if temporary is not None and temporary.exists(): temporary.unlink()
@@ -109,7 +121,7 @@ class DesktopSettings:
                 raise ValueError('规则不存在')
             rule = {**fields, 'id': id or uuid4().hex, 'updated_at': time.time()}
             rules = [existing for existing in self._rules if existing['id'] != id] + [rule]
-            self._write(self._theme, self._model, rules)
+            self._write(self._theme, self._model, rules, self._long_trace_min_free_mib)
             self._rules = rules
             return rule
 
@@ -118,7 +130,7 @@ class DesktopSettings:
             rules = [rule for rule in self._rules if rule['id'] != id]
             if len(rules) == len(self._rules):
                 raise ValueError('规则不存在')
-            self._write(self._theme, self._model, rules)
+            self._write(self._theme, self._model, rules, self._long_trace_min_free_mib)
             self._rules = rules
 
     def clear_key(self):

@@ -2,10 +2,11 @@ import type { Action, Boot, Dependency, DesktopState, FileRow, FileState, Key, L
 
 const sample: FileRow = {id:'demo-log', name:'sample.log', path:'/home/demo/Downloads/sample.log', bytes:16384, risk:'low', reason:'演示日志', readonly:false, group:'logs'}
 const key: Key = [4242, 1700000000]
+const captureFreeBytes = 18*1024**3
 const emptyFile = (): FileState => ({generation:0, busy:false, roots:[], status:'等待扫描', errors:[], duplicates:{busy:false, job:0, complete:false}})
 
 export function createMock(): Transport {
-  const boot: Boot = {theme:'light', model:'deepseek-chat', models:['deepseek-chat','deepseek-reasoner'], has_key:false, settings_error:'', platform:'Linux', home:'/home/demo', app_sources:['桌面应用','Snap应用','Flatpak应用','便携候选']}
+  const boot: Boot = {theme:'light', model:'deepseek-chat', models:['deepseek-chat','deepseek-reasoner'], has_key:false, settings_error:'', long_trace_min_free_mib:2048, platform:'Linux', home:'/home/demo', app_sources:['桌面应用','Snap应用','Flatpak应用','便携候选']}
   const state: DesktopState = {
     long_trace:{sessions:[]},
     python_environments:{job_id:'',generation:0,busy:false,phase:'idle',files_seen:0,skipped:0,total:0,errors:[]},
@@ -22,6 +23,8 @@ export function createMock(): Transport {
   const previews: Partial<Record<Workspace, Preview>> = {}
   const ruleStorage = 'redesk-preview-limit-rules'
   const storage = typeof window === 'undefined' ? undefined : window.localStorage
+  const reserveStorage = 'redesk-preview-capture-reserve-mib'
+  boot.long_trace_min_free_mib = Number(storage?.getItem(reserveStorage) ?? boot.long_trace_min_free_mib)
   let rules: LimitRule[] = JSON.parse(storage?.getItem(ruleStorage) ?? '[]')
   let manualLimit: boolean | undefined
   function ruleState() {
@@ -76,6 +79,10 @@ export function createMock(): Transport {
           active.read_bytes=active.read_count*4096
           active.write_bytes=active.write_count*4096
           active.bytes_written=(active.read_count+active.write_count)*48
+          active.free_bytes=captureFreeBytes-active.bytes_written
+          if (active.free_bytes<=(active.options.min_free_bytes??0)) {
+            Object.assign(active,{status:'stopped',reason:'low_disk',ended_at:Date.now()/1000})
+          }
           active.samples=[...active.samples,{elapsed_seconds:elapsed,read_count:active.read_count,
             write_count:active.write_count,read_bytes:active.read_bytes,write_bytes:active.write_bytes}].slice(-180)
         }
@@ -84,12 +91,16 @@ export function createMock(): Transport {
       case 'long_trace_devices': return [{path:'/dev/sda',label:'演示磁盘 · 128 GiB',suggested:true}]
       case 'long_trace_start': {
         if (state.long_trace.sessions.some((item)=>item.status==='running')) throw new Error('已有采集正在运行')
+        const minimum = boot.long_trace_min_free_mib * 1024**2
+        const requested = data.options as LongTraceSession['options']
+        const options = {...requested,min_free_bytes:Math.max(minimum,requested.min_free_bytes??minimum)}
+        if (captureFreeBytes<=options.min_free_bytes) throw new Error('保存目录所在分区的空间低于停止阈值')
         const id='capture-'+ ++serial
         const session: LongTraceSession = {
           id,pid:typeof data.pid==='number'?data.pid:null,created:typeof data.created==='number'?data.created:null,
-          devices:data.devices as string[],directory:String(data.directory)+'/'+id,raw_path:String(data.directory)+'/'+id+'/capture.blktrace',options:data.options as LongTraceSession['options'],
+          devices:data.devices as string[],directory:String(data.directory)+'/'+id,raw_path:String(data.directory)+'/'+id+'/capture.blktrace',options,
           status:'running',started_at:Date.now()/1000,ended_at:null,reason:null,bytes_written:0,
-          read_count:0,write_count:0,read_bytes:0,write_bytes:0,dropped:0,free_bytes:18*1024**3,
+          read_count:0,write_count:0,read_bytes:0,write_bytes:0,dropped:0,free_bytes:captureFreeBytes,
           target_alive:typeof data.pid==='number'?true:null,samples:[],error:null,
           export:{status:'idle',processed_bytes:0,total_bytes:0,rows:0,path:'',paths:[],error:null},
         }
@@ -184,7 +195,14 @@ export function createMock(): Transport {
         if (packagePlan.purge) packages.delete(item.id)
         else {item.config_only=true;item.orphan=false}
         packagePlan=null
-        residues={token:'residue-'+ ++serial,complete:true,notes:[],items:[{id:'residue-file',path:sample.path,bytes:sample.bytes,owner:item.name,evidence:'演示残留'}]}
+        residues={token:'residue-'+ ++serial,complete:true,notes:[],items:[
+          {id:'residue-cache',path:'/home/demo/.cache/demo-tools/cache.db',bytes:sample.bytes,
+            owner:item.name,evidence:'专属缓存',confidence:'high'},
+          {id:'residue-plugin',path:'/home/demo/.local/share/demo-tools/plugins/addon.so',bytes:sample.bytes,
+            owner:item.name,evidence:'插件目录',confidence:'medium'},
+          {id:'residue-document',path:'/home/demo/Documents/example.txt',bytes:sample.bytes,
+            owner:item.name,evidence:'用户文档',confidence:'low'},
+        ]}
         state.dependencies.result={residues}
         state.dependencies.generation++
         return {message:'浏览器已模拟卸载',residues}
@@ -248,9 +266,14 @@ export function createMock(): Transport {
         state.directories.vault.forEach((item)=>{if(ids.includes(item.id))item.status=action==='vault_restore'?'restored':'purged'})
         return null
       }
-      case 'settings_save':
-        Object.assign(boot,{theme:data.theme??boot.theme,model:data.model??boot.model,has_key:boot.has_key || Boolean(data.key)})
+      case 'settings_save': {
+        const reserve = Number(data.long_trace_min_free_mib??boot.long_trace_min_free_mib)
+        if (!Number.isInteger(reserve) || reserve<16 || reserve>=2**43) throw new Error('磁盘预留空间必须是有效整数')
+        Object.assign(boot,{theme:data.theme??boot.theme,model:data.model??boot.model,
+          has_key:boot.has_key || Boolean(data.key),long_trace_min_free_mib:reserve})
+        if (data.long_trace_min_free_mib!=null) storage?.setItem(reserveStorage,String(reserve))
         return boot
+      }
       case 'settings_clear_key': boot.has_key = false; return boot
       case 'ai': state.ai = {busy:false,request:++serial,target:'浏览器演示',text:'这是基于演示元数据的本地模拟结果。'}; return state.ai
       case 'ai_request': return {messages:[{role:'user',content:'演示摘要'}]}

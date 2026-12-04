@@ -86,20 +86,34 @@ ConvertTo-Json -InputObject @($rows) -Depth 6 -Compress
 '''
 
 
+def residue_confidence(item, verified):
+    parts = {part.casefold() for part in Path(item['path']).parts}
+    if parts & {'documents', 'downloads', 'desktop', 'pictures', 'music', 'videos'}:
+        return 'low'
+    if parts & {'lib', 'lib64', 'plugins', 'runtime', 'runtimes', 'site-packages'}:
+        return 'medium'
+    if verified and ('cache_name' in item or parts & {
+            'etc', '.config', '.cache', 'config', 'cache', 'localcache', 'tempstate'}):
+        return 'high'
+    return 'low'
+
+
 class ResiduePreview:
     def __init__(self, entries, notes, complete=True, review_only=()):
         self.token = uuid.uuid4().hex
         self.entries = {uuid.uuid4().hex: entry for entry in entries}
         self.notes = notes
         self.complete = complete
-        self.review_only = list(review_only)
+        self.review_only = [
+            {**item, 'confidence': residue_confidence(item, verified=False)} for item in review_only]
 
     def public(self, include_items=True):
         result = dict(token=self.token, count=len(self.entries), notes=self.notes, complete=self.complete)
         if include_items:
             result['review_only'] = self.review_only
             result['items'] = [dict(id=key, path=item['path'], owner=item['owner'], bytes=item['identity'][2],
-                                    evidence=item['evidence']) for key, item in self.entries.items()]
+                                    evidence=item['evidence'], confidence=residue_confidence(item, verified=True))
+                               for key, item in self.entries.items()]
         return result
 
 

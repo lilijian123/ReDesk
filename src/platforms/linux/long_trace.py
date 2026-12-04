@@ -22,7 +22,7 @@ from .long_trace_records import NativeRecords, export_mqsim, ingest_export as _i
 _ACTIVE = ('starting', 'running', 'stopping')
 _METRICS = ('read_count', 'write_count', 'read_bytes', 'write_bytes')
 _DEFAULT_OPTIONS = {'stop_on_close': False, 'stop_on_target_exit': False,
-                    'min_free_bytes': 512 * 1024**2, 'buffer_kib': 512, 'buffer_count': 4}
+                    'min_free_bytes': 2 * 1024**3, 'buffer_kib': 512, 'buffer_count': 4}
 _START_TIMEOUT = 15
 
 
@@ -83,13 +83,13 @@ class LongTraceService:
             if (capture_active or export_active) and not _worker_alive(state):
                 if capture_active:
                     state.update(status='failed', ended_at=state.get('updated_at') or state['started_at'],
-                                 reason='worker_exit', error='采集进程意外退出，原始文件已保留')
+                                 reason=state.get('reason') or 'worker_exit', error='采集进程意外退出，原始文件已保留')
                 if export_active:
                     state['export'].update(status='failed', error='转换进程意外退出，可继续转换')
             sessions.append({key: value for key, value in state.items() if not key.startswith('_')})
         return {'sessions': sorted(sessions, key=lambda item: item['started_at'], reverse=True)}
 
-    def start(self, pid, created, devices, directory, options):
+    def start(self, pid, created, devices, directory, options, *, minimum_free_bytes=None):
         from fcntl import LOCK_EX, flock
 
         if pid is not None:
@@ -98,7 +98,9 @@ class LongTraceService:
             raise ValueError('未选择进程时不应提供创建时间')
         if not isinstance(options, dict) or options.keys() - _DEFAULT_OPTIONS.keys():
             raise ValueError('无效的采集参数')
-        options = {**_DEFAULT_OPTIONS, **options}
+        defaults = _DEFAULT_OPTIONS if minimum_free_bytes is None else {
+            **_DEFAULT_OPTIONS, 'min_free_bytes': minimum_free_bytes}
+        options = {**defaults, **options}
         for name in ('stop_on_close', 'stop_on_target_exit'):
             if type(options[name]) is not bool:
                 raise ValueError('无效的自动停止参数')
@@ -109,6 +111,7 @@ class LongTraceService:
             value = options[name]
             if type(value) is not int or not low <= value <= high:
                 raise ValueError(f'无效的采集参数 {name}')
+        options['min_free_bytes'] = max(options['min_free_bytes'], defaults['min_free_bytes'])
         if not isinstance(devices, (list, tuple)) or not devices:
             raise ValueError('请选择要采集的块设备')
         device_numbers = {}
@@ -261,6 +264,10 @@ def _capture(path, state):
                         if stopping is None:
                             if state['free_bytes'] <= state['options']['min_free_bytes']:
                                 state['reason'] = 'low_disk'
+                                if decoder.pending:
+                                    output.truncate(decoder.offset)
+                                    state['bytes_written'] = decoder.offset
+                                    decoder.pending = b''
                             elif state['target_alive'] is False and state['options']['stop_on_target_exit']:
                                 state['reason'] = 'target_exit'
                             elif stop_path.is_file():
@@ -280,6 +287,8 @@ def _capture(path, state):
                         chunk = os.read(child.stdout.fileno(), 256 * 1024)
                         if not chunk:
                             break
+                        if state['reason'] == 'low_disk':
+                            continue  # Drain the collector without consuming the disk reserve.
                         output.write(chunk)
                         state['bytes_written'] += len(chunk)
                         for _, _, number, _, size, read in decoder.feed(chunk):

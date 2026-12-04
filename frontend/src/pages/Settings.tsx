@@ -38,6 +38,16 @@ export function SettingsPage() {
         <button className="primary" disabled={busy||theme===boot.theme}>保存外观</button>
       </form>
     </Panel>
+    {boot.platform==='Linux' && <Panel title="长时采集">
+      <form className="row" onSubmit={(event)=>save(event,{
+        long_trace_min_free_mib:Number(new FormData(event.currentTarget).get('min_free_mib')),
+      },'采集预留空间已保存')}>
+        <label>最低磁盘预留空间（MiB） <input name="min_free_mib" type="number" min="16" max={2**43-1}
+          step="1" defaultValue={boot.long_trace_min_free_mib} required/></label>
+        <button className="primary" disabled={busy}>保存采集设置</button>
+      </form>
+      <p className="muted">此值是新采集会话的最低预留空间，单次采集可以设得更高。</p>
+    </Panel>}
     <Panel title="DeepSeek 模型">
       <form className="row" onSubmit={(event)=>save(event,{model},'模型已保存')}>
         <label>模型 <select value={model} onChange={(event)=>setModel(event.target.value)}>
