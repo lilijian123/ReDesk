@@ -1,4 +1,4 @@
-"""Decode native Linux block traces for MQSim replay and fio workload profiles."""
+"""Python trace fallback and compatibility path for existing SQLite export checkpoints."""
 from collections import Counter
 from contextlib import closing
 from heapq import heappop, heappush
@@ -136,13 +136,18 @@ def extract_fio_profile(raw, device, pid=None, cutoff=0, measured_depth=None):
                 size_bytes=FIO_FILE_BYTES, runtime_seconds=FIO_RUNTIME_SECONDS)
 
 
-def render_fio(profile, directory):
+def fio_directory(directory):
     if (not isinstance(directory, str) or not Path(directory).is_absolute() or
             directory != directory.strip() or any(char in directory for char in '\r\n\0:;$#\\')):
         raise ValueError('测试目录需为绝对路径，不能包含 fio 配置分隔符')
     target = validate_cleanup_path(directory)
     if not target.is_dir() or not os.access(target, os.W_OK | os.X_OK):
         raise ValueError('请选择可写的测试文件目录')
+    return target
+
+
+def render_fio(profile, directory):
+    target = fio_directory(directory)
     split = ':'.join(f"{item['bytes']}/{item['percent']}" for item in profile['fio_block_sizes'])
     fields = ['[global]', 'ioengine=libaio', 'direct=1', 'numjobs=1', f'directory={target}',
               'filename_format=redesk-fio-' + uuid4().hex + '.$jobnum.$filenum',

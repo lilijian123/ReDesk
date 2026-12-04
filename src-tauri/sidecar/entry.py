@@ -60,9 +60,15 @@ def serve(settings_dir, host_pid=None):
                     return
 
         def dispatch(id, action, payload):
-            if action == '_trace_text':
+            if action in ('_trace_text', '_long_trace_fio_source'):
                 try:
-                    reply = {'ok': True, 'data': api._processes.block_trace_export(**payload)}
+                    if action == '_trace_text':
+                        data = api._processes.block_trace_export(**payload)
+                    elif api._long_trace is not None:
+                        data = api._long_trace.fio_source(**payload)
+                    else:
+                        raise ValueError('长期块 I/O 采集仅支持 Linux')
+                    reply = {'ok': True, 'data': data}
                 except (OSError, ValueError, TypeError, RuntimeError) as error:
                     reply = {'ok': False, 'error': str(error)}
             else:

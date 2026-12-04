@@ -11,8 +11,9 @@ export type Fields = Record<string, string | number | boolean | null>
 export type QueueDepth = {basis:'D'|'I'|'Q'; window_seconds:number; avg_qd:number; max_qd:number; matched:number;
   late_events:number; unmatched_starts:number; unmatched_completions:number;
   windows:{seconds:number; avg_qd:number; max_qd:number}[]}
-export type TraceFeatures = {reads:number; writes:number; sizes:number[]; queue_depth?:Record<string,QueueDepth>;
+type TraceDistribution = {reads:number; writes:number; sizes:number[];
   lba:{seconds:number; device:string; sector:string; read:boolean}[]}
+export type TraceFeatures = TraceDistribution & {queue_depth?:Record<string,QueueDepth>; device_features?:Record<string,TraceDistribution>}
 export type BlockState = {features?:TraceFeatures|null; active: boolean; stopping: boolean; partial: boolean; status: string; count: number; devices: Record<string, number>; attributed_threads?: number; capture_devices?: string[]}
 export type FioProfile = {
   device:string; requests:number; read_percent:number; rwmixread:number;

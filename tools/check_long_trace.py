@@ -1,6 +1,7 @@
 """Check lossless native framing and chronologically ordered MQSim export."""
 from pathlib import Path
 from shutil import which
+import json
 import sqlite3
 import struct
 import subprocess
@@ -13,12 +14,55 @@ from unittest.mock import patch
 from src.desktop.settings import DesktopSettings
 from src.platforms.linux.trace_features import QueueDepth, TraceFeatures
 from src.platforms.linux.long_trace import LongTraceService, NativeRecords, _capture, _export, _ingest_export, _write_state
-from src.platforms.linux.long_trace_records import extract_fio_profile, render_fio
+from src.platforms.linux.block_trace import mqsim_text
+from src.platforms.linux.long_trace_records import export_mqsim, extract_fio_profile, render_fio
 
 
-def record(stamp, sector, direction, device, payload=b'', stage=7):
-    return struct.pack('<IIQQIIIIIHH', 0x65617407, 1, stamp, sector, 4096,
-                       direction << 16 | stage, 42, device, 0, 0, len(payload)) + payload
+def record(stamp, sector, direction, device, payload=b'', stage=7, *, size=4096, pid=42, endian='<'):
+    return struct.pack(endian + 'IIQQIIIIIHH', 0x65617407, 1, stamp, sector, size,
+                       direction << 16 | stage, pid, device, 0, 0, len(payload)) + payload
+
+
+def rust_fixture(directory):
+    """Write a shared native trace and print the current Python results for cargo test."""
+    devices = {'/dev/sdb': 8 << 20 | 16, '/dev/sda': 8 << 20, '/dev/sdc': 8 << 20 | 32}
+    names = {device: name for name, device in devices.items()}
+    device = devices['/dev/sda']
+    first = record(30, 96, 1, device, b'data')
+    raw = first + record(10, 48, 2, device) + record(20, 32, 1, devices['/dev/sdb'])
+    for index in range(500):
+        number = device if index % 4 else devices['/dev/sdb']
+        stamp = 10_000_000 * (index + 1)
+        size = (4096, 16384, 49152, 65536)[index % 4]
+        direction = 1 if index % 3 else 2
+        sector = index * 128
+        raw += record(stamp, sector, direction, number, stage=7, size=size)
+        raw += record(stamp + 5_000_000, sector, direction, number, stage=8, size=size)
+    raw += record(0, 10, 1, devices['/dev/sdc'], stage=1)
+    raw += record(1_000_000_000, 10, 1, devices['/dev/sdc'], stage=8)
+    reference = directory / 'python'
+    reference.mkdir()
+    (reference / 'capture.blktrace').write_bytes(raw)
+    trace = directory / 'capture.blktrace'
+    trace.write_bytes(raw)
+    depth = QueueDepth()
+    features = TraceFeatures()
+    short_rows = []
+    for index, (_, stamp, number, sector, size, read) in enumerate(NativeRecords(on_depth=depth.add).feed(raw)):
+        features.add(stamp, names[number], sector, size // 512, read)
+        short_rows.append([stamp, index, names[number], sector, size // 512, 'R' if read else 'W'])
+    depths = depth.snapshot(finished=True)
+    preview = {**features.snapshot(), 'queue_depth': {names[number]: summary for number, summary in depths.items()}}
+    count, paths = export_mqsim(reference, devices, lambda *_: None)
+    profile = {**extract_fio_profile(trace, device), 'device': names[device]}
+    job = render_fio(profile, str(directory))
+    print(json.dumps(dict(
+        devices=list(devices.items()), preview=preview, short_rows=short_rows,
+        short_mqsim=mqsim_text(short_rows, names[device], short_rows[0][0]),
+        short_depth={f'{number >> 20}:{number & ((1 << 20) - 1)}': summary for number, summary in depths.items()},
+        profile=profile, job=job, count=count,
+        paths=[[Path(path).name, Path(path).read_text(encoding='ascii')] for path in paths],
+    ), ensure_ascii=False, allow_nan=False))
 
 
 def test_features_are_bounded_and_count_the_complete_stream():
@@ -223,4 +267,7 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    if len(sys.argv) == 3 and sys.argv[1] == '--rust-fixture':
+        rust_fixture(Path(sys.argv[2]))
+    else:
+        main()

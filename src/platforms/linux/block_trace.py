@@ -16,6 +16,7 @@ import time
 import psutil
 
 from ...core.processes import matching_process
+from . import native_trace
 from .long_trace_records import NativeRecords
 from .trace_features import QUEUE_TRACE_FILTER, QueueDepth, TraceFeatures
 
@@ -274,12 +275,24 @@ class BlockTrace:
         except (OSError, ValueError, psutil.Error, subprocess.SubprocessError) as error:
             self.status = '采集失败：' + str(error)[:500]
         finally:
-            features = TraceFeatures()
-            for stamp, _, device, sector, count, kind in self.rows:
-                features.add(stamp, device, sector, count, kind == 'R')
-            self.features = {**features.snapshot(), 'queue_depth': self.queue_depth}
-            self.reads = self.features['reads']
-            self.devices = dict(Counter(row[2] for row in self.rows))
+            command = native_trace.command('short_rows')
+            if command and self.rows:
+                try:
+                    summary = native_trace.run(command, rows=self.rows)
+                except (OSError, ValueError, subprocess.SubprocessError) as error:
+                    self.status = '采集失败：' + str(error)[:500]
+                    self.partial = True
+                else:
+                    self.devices = summary.pop('devices')
+                    self.features = {**summary, 'queue_depth': self.queue_depth}
+                    self.reads = self.features['reads']
+            else:
+                features = TraceFeatures()
+                for stamp, _, device, sector, count, kind in self.rows:
+                    features.add(stamp, device, sector, count, kind == 'R')
+                self.features = {**features.snapshot(), 'queue_depth': self.queue_depth}
+                self.reads = self.features['reads']
+                self.devices = dict(Counter(row[2] for row in self.rows))
 
 
     def _device_capture(self):
@@ -366,13 +379,17 @@ class BlockTrace:
                 self.status = '采集已丢失事件，无法导出' if self.partial else '本次未观测到磁盘读写'
                 return
             data.seek(0)
-            depth = QueueDepth()
-            decoder = NativeRecords(on_depth=depth.add)
-            while chunk := data.read(1024 * 1024):
-                for _ in decoder.feed(chunk):
-                    pass
-            self.queue_depth = {f'{device >> 20}:{device & ((1 << 20)-1)}': summary
-                                for device, summary in depth.snapshot(finished=True).items()}
+            command = native_trace.command('short_depth')
+            if command:
+                self.queue_depth = native_trace.run(command, stdin=data)
+            else:
+                depth = QueueDepth()
+                decoder = NativeRecords(on_depth=depth.add)
+                while chunk := data.read(1024 * 1024):
+                    for _ in decoder.feed(chunk):
+                        pass
+                self.queue_depth = {f'{device >> 20}:{device & ((1 << 20)-1)}': summary
+                                    for device, summary in depth.snapshot(finished=True).items()}
             data.seek(0)
             decoded = subprocess.run(['/usr/bin/blkparse', '-i', '-', '-a', 'issue', '-f', _BLKPARSE_FORMAT],
                                      stdin=data, capture_output=True, text=True, errors='replace',

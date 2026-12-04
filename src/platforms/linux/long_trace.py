@@ -1,4 +1,5 @@
 """Persistent Linux block capture, with a separate unprivileged worker."""
+from contextlib import nullcontext
 from functools import lru_cache
 import json
 import os
@@ -17,8 +18,9 @@ from uuid import uuid4
 import psutil
 
 from ...core.processes import matching_process
+from . import native_trace
 from .long_trace_records import (NativeRecords, export_mqsim, extract_fio_profile,
-                                 ingest_export as _ingest_export, render_fio)
+                                 fio_directory, ingest_export as _ingest_export, render_fio)
 from .trace_features import QUEUE_TRACE_FILTER, QueueDepth, TraceFeatures
 
 
@@ -207,7 +209,7 @@ class LongTraceService:
                 raise
         return self.state()
 
-    def fio_profile(self, id, device):
+    def _fio_source(self, id, device):
         state = _read_state(self._path(id))
         if state['status'] != 'stopped' or state.get('dropped'):
             raise ValueError('只支持已停止且没有报告事件丢失的采集')
@@ -218,10 +220,23 @@ class LongTraceService:
         if not info.st_size or info.st_size != state['bytes_written']:
             raise ValueError('原始采集为空或已变化，无法生成 fio 配置')
         measured = (state.get('features') or {}).get('queue_depth', {}).get(device)
-        depth = (measured['avg_qd'], measured['basis']) if measured is not None else None
+        depth = dict(avg_qd=measured['avg_qd'], basis=measured['basis']) if measured is not None else None
         revision = info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
-        profile = _fio_profile(raw, revision, state['_device_numbers'][device], state.get('pid'),
-                               state.get('_cutoff', 0), depth)
+        return dict(raw=str(raw), device_number=state['_device_numbers'][device], device=device,
+                    pid=state.get('pid'), cutoff=state.get('_cutoff', 0), depth=depth), revision
+
+    def fio_source(self, id, device, directory=None):
+        source, _ = self._fio_source(id, device)
+        if directory is not None:
+            source['directory'] = str(fio_directory(directory))
+        return source
+
+    def fio_profile(self, id, device):
+        source, revision = self._fio_source(id, device)
+        measured = source['depth']
+        depth = (measured['avg_qd'], measured['basis']) if measured is not None else None
+        profile = _fio_profile(Path(source['raw']), revision, source['device_number'],
+                               source['pid'], source['cutoff'], depth)
         return {**profile, 'device': device}
 
     def fio_text(self, id, device, directory):
@@ -248,9 +263,12 @@ def _collector_command(state):
 
 def _capture(path, state):
     directory = Path(state['directory'])
-    depth = QueueDepth()
-    decoder = NativeRecords(pid=state['pid'], on_depth=depth.add)
-    features = TraceFeatures()
+    command = native_trace.command('capture')
+    if command is None:
+        depth = QueueDepth()
+        decoder = NativeRecords(pid=state['pid'], on_depth=depth.add)
+        features = TraceFeatures()
+    cutoff = offset = pending = 0
     target = poll()
     descriptor = None
     if state['pid'] is not None:
@@ -261,6 +279,12 @@ def _capture(path, state):
         target.register(descriptor)
     device_stats = {number: (node, state['device_stats'][node]) for node, number in state['_device_numbers'].items()}
     def preview(finished=False):
+        if native is not None:
+            snapshot = native_trace.exchange(native, dict(cutoff=cutoff, snapshot=True, finished=finished))
+            state['device_stats'] = snapshot['device_stats']
+            state.update({metric: sum(stats[metric] for stats in state['device_stats'].values())
+                          for metric in _METRICS})
+            return snapshot['features']
         return {**features.snapshot(), 'queue_depth': {
             device_stats[number][0]: result for number, result in depth.snapshot(finished).items()
             if number in device_stats}}
@@ -273,7 +297,12 @@ def _capture(path, state):
     try:
         if descriptor is not None:
             matching_process((state['pid'], state['created']))
-        with Path(state['raw_path']).open('xb') as output, log_path.open('w+b') as errors:
+        transport = (subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                     if command else nullcontext())
+        with transport as native, Path(state['raw_path']).open('xb') as output, log_path.open('w+b') as errors:
+            if native is not None:
+                native.stdin.write(native_trace.json_line(dict(pid=state['pid'], devices=state['_device_numbers'])))
+                native.stdin.flush()
             with subprocess.Popen(_collector_command(state), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                   stderr=errors, env={**os.environ, 'LC_ALL': 'C'}) as child:
                 try:
@@ -284,26 +313,31 @@ def _capture(path, state):
                             if target.poll(0):
                                 state['target_alive'] = False
                             else:
-                                decoder.cutoff = watermark
+                                cutoff = watermark
                         if now >= next_report:
                             state['free_bytes'] = shutil.disk_usage(directory).free
                             if state['status'] == 'starting' and now > started + .5 and child.poll() is None:
                                 state['status'] = 'running'
                             if len(state['samples']) == 180:
                                 state['samples'].pop(0)
+                            feature_snapshot = preview()
                             state['samples'].append({'elapsed_seconds': now - started,
                                                      **{name: state[name] for name in _METRICS}})
                             output.flush()
-                            state.update(updated_at=time.time(), _cutoff=decoder.cutoff, features=preview())
+                            state.update(updated_at=time.time(), _cutoff=cutoff, features=feature_snapshot)
                             _write_state(path, state)
                             next_report = now + 1
                         if stopping is None:
                             if state['free_bytes'] <= state['options']['min_free_bytes']:
                                 state['reason'] = 'low_disk'
-                                if decoder.pending:
-                                    output.truncate(decoder.offset)
-                                    state['bytes_written'] = decoder.offset
-                                    decoder.pending = b''
+                                if pending:
+                                    output.truncate(offset)
+                                    state['bytes_written'] = offset
+                                    if native is not None:
+                                        native_trace.exchange(native, {'discard_pending': True})
+                                    else:
+                                        decoder.pending = b''
+                                    pending = 0
                             elif state['target_alive'] is False and state['options']['stop_on_target_exit']:
                                 state['reason'] = 'target_exit'
                             elif stop_path.is_file():
@@ -314,6 +348,8 @@ def _capture(path, state):
                                 child.send_signal(signal.SIGINT)
                                 stopping = now
                                 state['status'] = 'stopping'
+                                if native is not None:
+                                    state.update(_cutoff=cutoff, features=preview())
                                 _write_state(path, state)
                         elif now - stopping > 8:
                             child.terminate()
@@ -327,6 +363,11 @@ def _capture(path, state):
                             continue  # Drain the collector without consuming the disk reserve.
                         output.write(chunk)
                         state['bytes_written'] += len(chunk)
+                        if native is not None:
+                            status = native_trace.exchange(native, dict(cutoff=cutoff, bytes=len(chunk)), chunk)
+                            offset, pending = status['offset'], status['pending']
+                            continue
+                        decoder.cutoff = cutoff
                         for _, stamp, number, sector, size, read in decoder.feed(chunk):
                             if number in device_stats:
                                 node, stats = device_stats[number]
@@ -336,6 +377,7 @@ def _capture(path, state):
                                 stats[size_key] += size
                                 state[count] += 1
                                 state[size_key] += size
+                        offset, pending = decoder.offset, len(decoder.pending)
                 finally:
                     if child.poll() is None:
                         child.send_signal(signal.SIGINT)
@@ -349,12 +391,13 @@ def _capture(path, state):
             os.fsync(output.fileno())
             errors.seek(max(0, errors.seek(0, os.SEEK_END) - 65536))
             log = errors.read().decode('utf-8', 'replace')
+            feature_snapshot = preview(finished=True)
     finally:
         if descriptor is not None:
             os.close(descriptor)
-    state.update(_cutoff=decoder.cutoff, features=preview(finished=True),
+    state.update(_cutoff=cutoff, features=feature_snapshot,
                  dropped=sum(map(int, re.findall(r'(\d+) .*dropped events', log))))
-    if (result and not (state['reason'] and result in (-signal.SIGINT, 128 + signal.SIGINT))) or decoder.pending or re.search(r'(?:BLKTRACESETUP|BLKTRACESTART|\b(?:read|write|poll) failed)', log):
+    if (result and not (state['reason'] and result in (-signal.SIGINT, 128 + signal.SIGINT))) or pending or re.search(r'(?:BLKTRACESETUP|BLKTRACESTART|\b(?:read|write|poll) failed)', log):
         raise ValueError(log.strip()[-900:] or '采集未能完整停止')
     if state['reason'] is None:
         raise ValueError(log.strip()[-900:] or '采集进程提前退出')
@@ -373,8 +416,15 @@ def _export(path, state):
             previous = now
 
     directory = Path(state['directory'])
-    rows, paths = export_mqsim(directory, state['_device_numbers'], progress,
-                              state.get('pid'), state.get('_cutoff', 0))
+    command = native_trace.command('export')
+    if command and not (directory / 'export.sqlite').exists():
+        result = native_trace.run(command, progress=progress, header=dict(
+            directory=str(directory), devices=list(state['_device_numbers'].items()), pid=state.get('pid'),
+            cutoff=state.get('_cutoff', 0)))
+        rows, paths = result['rows'], result['paths']
+    else:
+        rows, paths = export_mqsim(directory, state['_device_numbers'], progress,
+                                  state.get('pid'), state.get('_cutoff', 0))
     total = (directory / 'capture.blktrace').stat().st_size
     state['export'].update(status='done', processed_bytes=total, total_bytes=total, rows=rows,
                            path=paths[0], paths=paths, error=None)

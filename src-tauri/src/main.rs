@@ -67,8 +67,8 @@ async fn desktop_call(
         return Err("应用正在关闭".into());
     }
     #[cfg(target_os = "linux")]
-    if let Some(handler) = native::route(&action) {
-        return native::invoke(handler, payload).await;
+    if let Some(route) = native::route(&action) {
+        return route.call(&state, payload).await;
     }
     if action != "deps_uninstall" {
         return state.request(&action, payload).await;
@@ -149,8 +149,12 @@ async fn export_fio(
     device: String,
     directory: String,
 ) -> Result<Option<PathBuf>, String> {
+    let payload = json!({"id": id, "device": device, "directory": directory});
+    #[cfg(target_os = "linux")]
+    let reply = native::Route::FioText.call(&state, payload).await?;
+    #[cfg(not(target_os = "linux"))]
     let reply = state
-        .request("long_trace_fio_text", json!({"id": id, "device": device, "directory": directory}))
+        .request("long_trace_fio_text", payload)
         .await?;
     let contents = export_contents(&reply)?;
     save_export(&app, contents, "fio 配置", "fio", "workload.fio").await
@@ -161,6 +165,17 @@ fn main() {
     if unsafe { libc::geteuid() } == 0 {
         eprintln!("请以普通用户启动 ReDesk");
         std::process::exit(1);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut args = std::env::args().skip(1);
+        if args.next().as_deref() == Some("--native-trace") {
+            if let Err(error) = native::run_trace_worker(&args.next().unwrap_or_default()) {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
     }
 
     tauri::Builder::default()
@@ -179,14 +194,16 @@ fn main() {
         .setup(|app| {
             let settings = app.path().app_config_dir()?;
             let bridge = app.state::<Arc<Sidecar>>().inner().clone();
-            let (mut events, child) = app
+            let command = app
                 .shell()
                 .sidecar("redesk-python")?
                 .arg("--settings-dir")
                 .arg(settings.into_os_string())
                 .arg("--host-pid")
-                .arg(std::process::id().to_string())
-                .spawn()?;
+                .arg(std::process::id().to_string());
+            #[cfg(target_os = "linux")]
+            let command = command.env("REDESK_NATIVE_TRACE", std::env::current_exe()?);
+            let (mut events, child) = command.spawn()?;
             *bridge.child.lock().unwrap() = Some(child);
 
             let app_handle = app.handle().clone();

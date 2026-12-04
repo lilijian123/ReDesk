@@ -2,13 +2,41 @@ mod scanner;
 mod sys_monitor;
 mod trace;
 
+use crate::Sidecar;
 use serde_json::{json, Value};
 
 type Handler = fn(Value) -> Result<Value, String>;
 
-pub(super) fn route(_action: &str) -> Option<Handler> {
-    // Register each action here when its Rust implementation is ready.
-    None
+pub(super) use trace::run as run_trace_worker;
+
+pub(super) enum Route {
+    FioProfile,
+    FioText,
+}
+
+pub(super) fn route(action: &str) -> Option<Route> {
+    match action {
+        "long_trace_fio_profile" => Some(Route::FioProfile),
+        "long_trace_fio_text" => Some(Route::FioText),
+        _ => None,
+    }
+}
+
+impl Route {
+    pub(super) async fn call(self, sidecar: &Sidecar, payload: Value) -> Result<Value, String> {
+        let valid = match self {
+            Self::FioProfile => payload.get("directory").is_none(),
+            Self::FioText => payload["directory"].is_string(),
+        };
+        if !valid {
+            return Ok(json!({"ok": false, "error": "无效的 fio 导出参数"}));
+        }
+        let mut source = sidecar.request("_long_trace_fio_source", payload).await?;
+        if source["ok"] != true {
+            return Ok(source);
+        }
+        invoke(trace::fio_from_source, source["data"].take()).await
+    }
 }
 
 pub(super) async fn invoke(handler: Handler, payload: Value) -> Result<Value, String> {

@@ -458,6 +458,7 @@ class ProcessService:
         if system.NAME != 'Linux':
             raise ValueError('块 I/O 追踪仅支持 Linux')
         key = _key(key)
+        from ..platforms.linux import native_trace
         from ..platforms.linux.block_trace import mqsim_text
         with self._lock:
             capture = self._block_trace
@@ -467,6 +468,9 @@ class ProcessService:
                 raise ValueError('采集不完整，无法导出')
             rows = capture.rows
             origin = rows[0][0] if capture.pid_devices and rows else None
+        command = native_trace.command('short_mqsim')
+        if command:
+            return native_trace.run(command, rows=rows, header=dict(device=device, origin=origin))
         return mqsim_text(rows, device, origin)
 
 

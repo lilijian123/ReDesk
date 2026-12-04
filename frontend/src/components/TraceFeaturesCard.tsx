@@ -7,15 +7,16 @@ const count = (number:number) => number.toLocaleString()
 const tooltipStyle = {background:'var(--panel)',borderColor:'var(--line)',color:'var(--text)'}
 
 export function TraceFeaturesCard({features}: {features?:TraceFeatures|null}) {
-  const reads = features?.reads??0, writes = features?.writes??0
-  const total = reads+writes
-  const ratio = total ? reads/total : 0
-  const sizes = buckets.map((range,index)=>({range,requests:features?.sizes[index]??0}))
   const [device,setDevice] = useState('')
-  const devices = [...new Set([...Object.keys(features?.queue_depth??{}),
+  const devices = [...new Set([...Object.keys(features?.queue_depth??{}), ...Object.keys(features?.device_features??{}),
     ...(features?.lba.map((point)=>point.device)??[])])].sort()
   const current = devices.includes(device) ? device : devices[0]
-  const offsets = features?.lba.filter((point)=>point.device===current)
+  const distribution = current && features?.device_features ? features.device_features[current] : features
+  const reads = distribution?.reads??0, writes = distribution?.writes??0
+  const total = reads+writes
+  const ratio = total ? reads/total : 0
+  const sizes = buckets.map((range,index)=>({range,requests:distribution?.sizes[index]??0}))
+  const offsets = distribution?.lba.filter((point)=>point.device===current)
     .map((point)=>({...point,lba:Number(point.sector)}))??[]
   const depth = current ? features?.queue_depth?.[current] : undefined
   return <section className="trace-features" aria-label="I/O 特征预览">
