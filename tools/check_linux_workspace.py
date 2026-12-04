@@ -23,6 +23,57 @@ from src.platforms.linux.block_trace import mqsim_text, parse_blktrace
 
 @skipUnless(sys.platform == 'linux', 'Linux integration')
 class LinuxWorkspaceTests(TestCase):
+    @skipUnless(os.environ.get('REDESK_NATIVE_SCANNER'), '需要已构建的 Rust 扫描器')
+    def test_native_scanner_matches_python_on_large_tree(self):
+        from threading import Event
+        from src.core.batch import ScanBatch, build_matrix
+        from src.core.storage import find_duplicates
+        from src.platforms.linux import native_scanner
+
+        with TemporaryDirectory() as base:
+            root = Path(base)
+            for number in range(24):
+                folder = root / f'目录{number:02}'
+                folder.mkdir()
+                for index in range(130):
+                    (folder / f'{index:03}.log').write_bytes(f'{number:02}/{index:03}'.encode())
+            (root / '空目录').mkdir()
+            excluded = root / '排除'
+            excluded.mkdir()
+            (excluded / 'nested.log').touch()
+            content = b'a' * 131072
+            (root / 'copy-A').write_bytes(content)
+            (root / 'copy-B').write_bytes(content)
+            (root / 'copy-different').write_bytes(content[:30000] + b'b' + content[30001:])
+            os.link(root / 'copy-A', root / 'hard-link')
+            (root / 'link').symlink_to(root / '目录00', target_is_directory=True)
+
+            updates = []
+            native = native_scanner.scan(root, Event(), updates.append, 0, [excluded])
+            reference = scan_directory(root, backend='python', exclude_paths=[excluded])
+            self.assertEqual(native.files, reference.files)
+            self.assertEqual(set(native.directories), set(reference.directories))
+            self.assertEqual((native.skipped, native.complete), (reference.skipped, reference.complete))
+            self.assertEqual(updates[-1].files, len(reference.files))
+            self.assertGreater(len(native.files), 3000)
+
+            batch = ScanBatch((native,))
+            view = native_scanner.matrix(batch, Event())
+            expected = build_matrix(batch)
+            self.assertEqual(view['nodes'], {key: FileService._matrix_nodes(batch, entries)
+                                            for key, entries in expected.children.items()})
+
+            result = native_scanner.duplicates(batch, Event(), lambda **_: None, 65536, 4)
+            baseline = find_duplicates(batch, minimum_bytes=65536, workers=1)
+            self.assertEqual(result, baseline)
+            self.assertEqual(len(result.groups), 1)
+            self.assertEqual(result.hardlinks, 1)
+
+            (root / 'copy-B').write_bytes(b'changed')
+            stale = native_scanner.duplicates(batch, Event(), lambda **_: None, 65536, 4)
+            self.assertFalse(stale.groups)
+            self.assertEqual(stale.skipped, 1)
+
     def test_residue_confidence_keeps_review_paths_out_of_recycle(self):
         def entry(path):
             return dict(path=path, owner='example-app', evidence='fixture', identity=(1, 2, 3))

@@ -377,7 +377,14 @@ class FileService:
 
             def work():
                 try:
-                    result = find_duplicates(batch, cancel, progress, minimum_bytes=minimum)
+                    result = None
+                    if system.NAME == 'Linux':
+                        from ..platforms.linux import native_scanner
+                        if native_scanner.available():
+                            workers = min((system.duplicate_workers(root) for root in batch.roots), default=1)
+                            result = native_scanner.duplicates(batch, cancel, progress, minimum, workers)
+                    if result is None:
+                        result = find_duplicates(batch, cancel, progress, minimum_bytes=minimum)
                     with self._lock:
                         if not current():
                             return
@@ -429,18 +436,40 @@ class FileService:
             parents = self._matrix_parents.get(scope, {})
             cancel = self._cancel
         if analysis is None:
-            analysis = build_matrix(batch, cancel=cancel)
+            if system.NAME == 'Linux':
+                from ..platforms.linux import native_scanner
+                if native_scanner.available():
+                    analysis = native_scanner.matrix(batch, cancel)
+            if analysis is None:
+                analysis = build_matrix(batch, cancel=cancel)
             with self._lock:
                 if generation != self._generation or analysis is None:
                     raise ValueError('扫描结果已更新，请刷新矩阵')
                 self._matrices[scope] = analysis
-                self._matrix_parents[scope] = {entry.relative: (parent, entry.name) for parent, entries in analysis.children.items()
-                                              for entry in entries if isinstance(entry, DirectoryEntry)}
+                self._matrix_parents[scope] = analysis['parents'] if isinstance(analysis, dict) else {
+                    entry.relative: (parent, entry.name) for parent, entries in analysis.children.items()
+                    for entry in entries if isinstance(entry, DirectoryEntry)}
                 parents = self._matrix_parents[scope]
-        if not isinstance(relative, str) or relative not in analysis.children:
+        children = analysis['nodes'] if isinstance(analysis, dict) else analysis.children
+        if not isinstance(relative, str) or relative not in children:
             raise ValueError('矩阵目录已失效，请返回根目录')
+        nodes = children[relative] if isinstance(analysis, dict) else self._matrix_nodes(batch, children[relative])
+        breadcrumbs = []
+        cursor = relative
+        while cursor:
+            parent, label = parents[cursor]
+            breadcrumbs.append(dict(relative=cursor, name=label))
+            cursor = parent
+        breadcrumbs.append(dict(relative='', name=scope or '所有位置'))
+        breadcrumbs.reverse()
+        with self._lock:
+            if generation != self._generation:
+                raise ValueError('扫描结果已更新，请刷新矩阵')
+        return dict(relative=relative, generation=generation, breadcrumbs=breadcrumbs, nodes=nodes)
+
+    @staticmethod
+    def _matrix_nodes(batch, entries):
         nodes = []
-        entries = analysis.children[relative]
         displayed = entries if len(entries) <= 200 else entries[:199]
         total = sum(entry.size for entry in entries)
         for entry in displayed:
@@ -464,18 +493,7 @@ class FileService:
             nodes.append(dict(id='', name='其它', bytes=size, count=sum(entry.count for entry in remainder),
                               modified_ns=max(entry.modified_ns for entry in remainder) or None,
                               share=size / total if total else 0, path=None, directory=False, relative=''))
-        breadcrumbs = []
-        cursor = relative
-        while cursor:
-            parent, label = parents[cursor]
-            breadcrumbs.append(dict(relative=cursor, name=label))
-            cursor = parent
-        breadcrumbs.append(dict(relative='', name=scope or '所有位置'))
-        breadcrumbs.reverse()
-        with self._lock:
-            if generation != self._generation:
-                raise ValueError('扫描结果已更新，请刷新矩阵')
-        return dict(relative=relative, generation=generation, breadcrumbs=breadcrumbs, nodes=nodes)
+        return nodes
 
     def matrix_target(self, scope, relative, id, generation):
         matrix = self.matrix(scope, relative)

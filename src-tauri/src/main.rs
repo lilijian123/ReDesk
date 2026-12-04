@@ -169,8 +169,18 @@ fn main() {
     #[cfg(target_os = "linux")]
     {
         let mut args = std::env::args().skip(1);
-        if args.next().as_deref() == Some("--native-trace") {
-            if let Err(error) = native::run_trace_worker(&args.next().unwrap_or_default()) {
+        let result = match args.next().as_deref() {
+            Some("--native-trace") => Some(native::run_trace_worker(&args.next().unwrap_or_default())),
+            Some("--native-scanner") => Some(match (args.next(), args.next(), args.next()) {
+                (Some(operation), Some(request), Some(result)) => native::run_scanner(
+                    &operation, std::path::Path::new(&request), std::path::Path::new(&result),
+                ),
+                _ => Err("缺少文件扫描参数".into()),
+            }),
+            _ => None,
+        };
+        if let Some(result) = result {
+            if let Err(error) = result {
                 eprintln!("{error}");
                 std::process::exit(1);
             }
@@ -202,7 +212,11 @@ fn main() {
                 .arg("--host-pid")
                 .arg(std::process::id().to_string());
             #[cfg(target_os = "linux")]
-            let command = command.env("REDESK_NATIVE_TRACE", std::env::current_exe()?);
+            let command = {
+                let executable = std::env::current_exe()?;
+                command.env("REDESK_NATIVE_TRACE", &executable)
+                    .env("REDESK_NATIVE_SCANNER", &executable)
+            };
             let (mut events, child) = command.spawn()?;
             *bridge.child.lock().unwrap() = Some(child);
 

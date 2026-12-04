@@ -15,4 +15,7 @@ tauri-plugin-shell = "2"
 tokio = { version = "1", features = ["sync", "time"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+blake2 = "0.10"
+jwalk = "0.8"
 libc = "0.2"
+rayon = "1"

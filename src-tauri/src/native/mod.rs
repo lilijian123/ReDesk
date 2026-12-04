@@ -7,17 +7,22 @@ use serde_json::{json, Value};
 
 type Handler = fn(Value) -> Result<Value, String>;
 
+pub(super) use scanner::run as run_scanner;
 pub(super) use trace::run as run_trace_worker;
 
 pub(super) enum Route {
     FioProfile,
     FioText,
+    Files(&'static str),
 }
 
 pub(super) fn route(action: &str) -> Option<Route> {
     match action {
         "long_trace_fio_profile" => Some(Route::FioProfile),
         "long_trace_fio_text" => Some(Route::FioText),
+        "scan" => Some(Route::Files("scan")),
+        "matrix" => Some(Route::Files("matrix")),
+        "duplicates" => Some(Route::Files("duplicates")),
         _ => None,
     }
 }
@@ -27,6 +32,8 @@ impl Route {
         let valid = match self {
             Self::FioProfile => payload.get("directory").is_none(),
             Self::FioText => payload["directory"].is_string(),
+            // Python owns the workspace and starts the native scanner with its current snapshot.
+            Self::Files(action) => return sidecar.request(action, payload).await,
         };
         if !valid {
             return Ok(json!({"ok": false, "error": "无效的 fio 导出参数"}));

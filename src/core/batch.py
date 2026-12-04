@@ -112,6 +112,13 @@ def scan_batch(roots, cancel=None, progress=None, *, minimum_bytes=0, exclude_pa
         if cancel.is_set():
             return None
         excludes = frozenset(path for path in exclude_paths if path.is_relative_to(root))
+        if sys.platform == 'linux':
+            from ..platforms.linux import native_scanner
+            if native_scanner.available():
+                try:
+                    return native_scanner.scan(root, cancel, callback, minimum_bytes, excludes)
+                except native_scanner.UnsupportedNames:
+                    pass
         if sys.platform == 'linux' and root.is_relative_to('/usr'):
             from .system_scan import scan_system_directory
             return asyncio.run(scan_system_directory(root, cancel, callback, minimum_bytes, excludes))
