@@ -14,6 +14,7 @@ from src.core.files import prepare_cleanup, scan_directory
 from src.desktop.ai import structured_answer
 from src.desktop.pressure_guard import PressureGuard
 from src.desktop.dependencies import ResiduePreview
+from src.desktop.directory_growth import DirectoryGrowth
 from src.desktop.directory_governance import DirectoryService
 from src.desktop.files import FileService
 from src.platforms.linux.psi import read_pressure
@@ -90,6 +91,41 @@ class LinuxWorkspaceTests(TestCase):
         guard.update(rows, {'memory': {'some': 20}})
         self.assertIsNone(guard.state()['active'])
         self.assertEqual(backend.pressure_apply.call_count, 3)
+
+    def test_growth_accumulates_net_changes_and_ranks_trace_evidence(self):
+        from src.core.files import DirectorySnapshot, FileRecord
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            ledger = DirectoryGrowth(root / 'growth.json')
+            def snapshot(stamp, size):
+                item = FileRecord(root, 'burst.tmp', size * 1024**2, 1, 1, 2, 3)
+                return DirectorySnapshot(root, {item.relative: item}, True, 0, (), False, False, stamp, 0, None)
+            old = snapshot(100, 0)
+            middle = snapshot(110, 300)
+            new = snapshot(130, 550)
+            self.assertIsNone(ledger.observe('root', None, old, old.total_bytes, 0, {}))
+            self.assertIsNone(ledger.observe('root', old, middle, middle.total_bytes, 10, {}))
+            event = ledger.observe('root', middle, new, new.total_bytes, 30, {})
+            self.assertEqual(event['growth_bytes'], 550 * 1024**2)
+            self.assertEqual(event['started_at'], 100)
+            self.assertEqual(event['files'][0]['growth_bytes'], 550 * 1024**2)
+            ledger.io_samples.append((25, {(8, 1.0): ('unrelated', 1024**3), (7, 1.0): ('writer', 300)}))
+            writes = {((7, 1.0), root / 'burst.tmp'): (25, 'writer', 125.0)}
+            ledger.record(event, writes)
+            reopened = DirectoryGrowth(root / 'growth.json')
+            hit, suspect = reopened.events[0]['suspects']
+            self.assertEqual(hit['evidence'], 'trace')
+            self.assertEqual(suspect['evidence'], 'io')
+            self.assertEqual(hit['path_count'], 1)
+            self.assertIsNone(ledger.observe('root', new, snapshot(131, 551), 551 * 1024**2, 31, {}))
+            # Long idle periods and prior shrinkage must not obscure a subsequent burst.
+            ledger.quiet('root', 100)
+            lower = snapshot(102, 100)
+            self.assertIsNone(ledger.observe('root', new, lower, lower.total_bytes, 102, {}))
+            burst = snapshot(105, 620)
+            rebound = ledger.observe('root', lower, burst, burst.total_bytes, 105, {})
+            self.assertEqual(rebound['growth_bytes'], 520 * 1024**2)
+            self.assertEqual(rebound['files'][0]['growth_bytes'], 520 * 1024**2)
 
     def test_ai_suggestions_are_bound_to_the_analyzed_target(self):
         text, actions = structured_answer(

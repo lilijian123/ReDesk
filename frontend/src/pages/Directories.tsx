@@ -2,15 +2,44 @@ import { useState } from 'react'
 import { Link } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { Confirm, ErrorNotice, Pagination, Panel, useDesktop, useOperation, VirtualRows } from '../components/ui'
-import type { VaultItem, VaultPreview } from '../lib/contracts'
+import type { GrowthEvent, VaultItem, VaultPreview } from '../lib/contracts'
 import { desktop, pickFolder } from '../lib/tauri'
 import { formatBytes } from '../lib/format'
+
+const clock = (stamp:number) => new Date(stamp*1000).toLocaleString()
+
+function GrowthTimeline({events, monitored, busy, preview}: {
+  events:GrowthEvent[]; monitored:Set<string>; busy:boolean; preview:(eventId:string,path:string)=>void;
+}) {
+  return <section aria-label="空间突增时间线" className="stack">
+    <p className="muted">记录 60 秒内净增达到 500 MiB 的目录。大小来自文件逻辑字节数；同期写入仅用于关联线索。</p>
+    {events.length===0 && <p>暂无空间突增记录。</p>}
+    {events.map((event)=><details key={event.id} className="panel">
+      <summary>{clock(event.ended_at)} · {event.path} · 净增 {formatBytes(event.growth_bytes)}</summary>
+      <p className="muted">{clock(event.started_at)} 至 {clock(event.ended_at)} · {event.duration_seconds.toFixed(1)} 秒</p>
+      <h3>主要新增或膨胀文件</h3>
+      {event.files.length ? <ul>{event.files.map((file)=><li key={file.path} className="row">
+        <span title={file.path}>{file.path}</span>
+        <span>{file.change==='new'?'新增':'膨胀'} +{formatBytes(file.growth_bytes)} · 记录时大小 {formatBytes(file.size_bytes)}</span>
+        {file.can_recycle && <button disabled={busy||!monitored.has(event.root_id)}
+          onClick={()=>preview(event.id,file.path)}>预览回收临时文件</button>}
+      </li>)}</ul> : <p className="muted">暂无可展示的文件增量明细。</p>}
+      <h3>关联嫌疑进程</h3>
+      {event.suspects.length ? <ul>{event.suspects.map((item)=><li key={item.key.join(':')} className="row">
+        <Link to={'/memory?pid='+item.key[0]+'&created='+item.key[1]}>{item.name} · PID {item.key[0]}</Link>
+        <span>{item.evidence==='trace'?'追踪命中 '+item.path_count+' 个增长文件':'仅同期写入'}</span>
+        {item.write_bytes!==null && <span>进程写入增量 {formatBytes(item.write_bytes)}</span>}
+      </li>)}</ul> : <p className="muted">没有观测到可关联的进程。</p>}
+    </details>)}
+  </section>
+}
 
 type Plan = {kind:'recycle'; value:VaultPreview} | {kind:'restore'|'purge'; value:VaultItem}
 
 export function DirectoryPanel({mode}: {mode:'quota'|'vault'}) {
   const {state:{directories}} = useDesktop()
   const {run,busy,error} = useOperation()
+  const [view,setView] = useState<'quota'|'growth'>('quota')
   const [draft,setDraft] = useState('')
   const [limit,setLimit] = useState(10)
   const [rootId,setRootId] = useState('')
@@ -21,8 +50,10 @@ export function DirectoryPanel({mode}: {mode:'quota'|'vault'}) {
   const [destination,setDestination] = useState('')
   const [message,setMessage] = useState('')
   const root = directories.roots.find((item)=>item.id===rootId)??directories.roots[0]
-  const files = useQuery({queryKey:['directory',root?.id,root?.generation,page],enabled:mode==='quota'&&!!root,
+  const files = useQuery({queryKey:['directory',root?.id,root?.generation,page],enabled:mode==='quota'&&view==='quota'&&!!root,
     queryFn:()=>desktop('directory_rows',{id:root!.id,offset:page*100,limit:100})})
+  const growth = useQuery({queryKey:['directory-growth',directories.growth_latest],enabled:mode==='quota'&&view==='growth',
+    queryFn:()=>desktop('directory_growth')})
 
   async function execute() {
     if (!plan) return
@@ -41,6 +72,18 @@ export function DirectoryPanel({mode}: {mode:'quota'|'vault'}) {
   }
   return <Panel title={mode==='quota'?'目录配额':'应用回收站'}>
     {mode==='quota' ? <>
+      <div className="row">
+        <button aria-pressed={view==='quota'} onClick={()=>setView('quota')}>目录监测</button>
+        <button aria-pressed={view==='growth'} onClick={()=>setView('growth')}>空间突增时间线</button>
+      </div>
+      {view==='growth' ? <>
+        <ErrorNotice error={growth.error||growth.data?.error}/>
+        {growth.isPending ? <p role="status">正在读取空间突增账本</p> :
+          <GrowthTimeline events={growth.data?.events??[]} monitored={new Set(directories.roots.map((item)=>item.id))}
+            busy={busy} preview={(event_id,path)=>void run(async()=>setPlan({
+              kind:'recycle',value:await desktop('directory_growth_preview',{event_id,path}),
+            }))}/>}
+      </> : <>
       <p className="muted">递归 inotify 监测，通知覆盖不完整时由后台每 30 秒周期扫描。超过阈值仅提示。</p>
       <div className="row">
         <button disabled={busy} onClick={()=>void run(async()=>{const path=await pickFolder();if(typeof path==='string')setDraft(path)})}>选择监测目录</button>
@@ -74,6 +117,7 @@ export function DirectoryPanel({mode}: {mode:'quota'|'vault'}) {
             setPaths(paths.includes(row.path)?paths.filter((path)=>path!==row.path):[...paths,row.path])}/> {row.path}</label><span>{formatBytes(row.bytes)}</span></div>}/>
         <Pagination result={files.data} page={page} change={setPage}/>
         <button disabled={busy||!paths.length} onClick={()=>void run(async()=>setPlan({kind:'recycle',value:await desktop('vault_preview',{paths,source:'quota'})}))}>预览移入应用回收站</button>
+      </>}
       </>}
     </> : <>
       <p className="muted">同分区回收通常不会立即释放空间。恢复需核对目标，永久删除需单独确认。</p>

@@ -1,4 +1,4 @@
-import type { Action, Boot, Dependency, DesktopState, FileRow, FileState, Key, LimitRule, LimitRuleDraft, MatrixTarget, LongTraceSession, PressureGuardConfig, Preview, Receipt, Residues, Root, TraceFeatures, Transport, VaultPreview, Workspace } from './contracts'
+import type { Action, Boot, Dependency, DesktopState, FileRow, FileState, GrowthEvent, Key, LimitRule, LimitRuleDraft, MatrixTarget, LongTraceSession, PressureGuardConfig, Preview, Receipt, Residues, Root, TraceFeatures, Transport, VaultPreview, Workspace } from './contracts'
 
 const sample: FileRow = {id:'demo-log', name:'sample.log', path:'/home/demo/Downloads/sample.log', bytes:16384, risk:'low', reason:'演示日志', readonly:false, group:'logs'}
 const key: Key = [4242, 1700000000]
@@ -28,7 +28,7 @@ export function createMock(): Transport {
     }},
     apps:{busy:false, generation:0, stage:'等待扫描'},
     dependencies:{busy:false, generation:0},
-    directories:{generation:0, roots:[], vault:[]},
+    directories:{generation:0, roots:[], vault:[], growth_latest:null},
     control:{capabilities:{available:true,cpu:true,memory:true,io:true, devices:[{id:'8:0',label:'8:0'}]},managed:[],
       pressure_guard:{config:{enabled:false,threshold:10,low_priority:[],allowlist:[]},active:null,paused:false,events:[],message:''}},
     ai:{busy:false}, demo:{running:false,path:''},
@@ -72,6 +72,7 @@ export function createMock(): Transport {
   let residues: Residues | null = null
   let packagePlan: {token:string;id:string;purge:boolean} | null = null
   let vaultPlan: VaultPreview | null = null
+  const growthEvents: GrowthEvent[] = []
   const makeVaultPlan = (paths:string[]) => {
     vaultPlan = {token:'vault-'+ ++serial,files:paths.map((path)=>({path,bytes:sample.bytes}))}
     return vaultPlan
@@ -301,11 +302,28 @@ export function createMock(): Transport {
           limit_bytes:Number(data.limit_bytes),over_bytes:0,status:'递归 inotify · 浏览器模拟',
           top_writers:[{key,name:'redesk-demo',path_count:1,last_write_at:Date.now()/1000}]}
         state.directories.roots.push(root)
+        const ended_at=Date.now()/1000
+        const event:GrowthEvent={id:'growth-'+ ++serial,root_id:root.id,path:root.path,
+          started_at:ended_at-15,ended_at,duration_seconds:15,growth_bytes:600*1024**2,
+          files:[{path:root.path+'/burst.tmp',size_bytes:600*1024**2,growth_bytes:600*1024**2,change:'new',can_recycle:true}],
+          suspects:[{key,name:'redesk-demo',write_bytes:600*1024**2,path_count:1,evidence:'trace'}]}
+        growthEvents.unshift(event)
+        state.directories.growth_latest=event.id
         return root
       }
       case 'directory_remove':
         state.directories.roots=state.directories.roots.filter((root)=>root.id!==data.id)
         return null
+      case 'directory_growth': return {events:growthEvents,error:''}
+      case 'directory_growth_preview': {
+        const event=growthEvents.find((item)=>item.id===data.event_id)
+        const file=event?.files.find((item)=>item.path===data.path&&item.can_recycle)
+        if (!event || !file || !state.directories.roots.some((root)=>root.id===event.root_id))
+          throw new Error('只能从有效记录预览临时文件')
+        const preview=makeVaultPlan([file.path])
+        preview.files[0].bytes=file.size_bytes
+        return preview
+      }
       case 'directory_rows': return pagination(state.directories.roots.some((root)=>root.id===data.id)?[sample]:[])
       case 'vault_preview': return makeVaultPlan(data.paths as string[])
       case 'vault_recycle': {

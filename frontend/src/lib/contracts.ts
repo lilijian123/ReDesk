@@ -52,6 +52,11 @@ export type Preview = {token: string; count: number; bytes: number; medium: bool
 export type Receipt = {timestamp: number; success: number; skipped: number; failed: number; message: string; bytes: number; results: {path: string; state: string; message: string}[]}
 export type VaultItem = {id: string; original: string; bytes: number; status: string; source: string}
 export type QuotaWriter = {key: Key; name: string; path_count: number; last_write_at: number}
+export type GrowthEvent = {
+  id:string; root_id:string; path:string; started_at:number; ended_at:number; duration_seconds:number; growth_bytes:number;
+  files:{path:string; size_bytes:number; growth_bytes:number; change:'new'|'expanded'; can_recycle:boolean}[];
+  suspects:{key:Key; name:string; write_bytes:number|null; path_count:number; evidence:'trace'|'io'}[];
+}
 export type Root = {id: string; path: string; generation: number; status: string; bytes: number | null; limit_bytes: number; over_bytes: number; top_writers: QuotaWriter[]}
 export type VaultPreview = {token: string; files: {path: string; bytes: number}[]; notes?: {name:string; risk:string; reason:string}[]}
 export type AppRow = {id: string; name: string; publisher: string; version: string; source: string; path: string}
@@ -90,7 +95,7 @@ export type DesktopState = {
   files: {workspaces: Record<Workspace, FileState>};
   apps: {generation: number; busy: boolean; stage: string; error?: string};
   dependencies: {generation: number; busy: boolean; stage?: string; error?: string; errors?: string[]; result?: {residues?: Residues}};
-  directories: {generation: number; roots: Root[]; vault: VaultItem[]};
+  directories: {generation: number; roots: Root[]; vault: VaultItem[]; growth_latest: string | null};
   control: {capabilities: {available?: boolean; cpu?: boolean; memory?: boolean; io?: boolean; scope?: string; reason?: string; devices?: {id: string; label: string}[]}; managed: {key: Key; active: boolean; rule?: LimitRuleMatch | null}[]; pressure_guard:PressureGuardState|null};
   ai: {busy: boolean; request?: number; text?: string; error?: string; target?: string; actions?: AiAction[]};
   demo: {running: boolean; path: string};
@@ -139,6 +144,8 @@ export type Calls = {
   reports: [WorkspaceCall, Receipt[]];
   directory_add: [{path: string; limit_bytes: number}, {id: string}];
   directory_remove: [{id: string}, unknown];
+  directory_growth: [undefined, {events:GrowthEvent[];error:string}];
+  directory_growth_preview: [{event_id:string;path:string}, VaultPreview];
   directory_rows: [Pagination & {id: string}, Page<FileRow>];
   vault_preview: [{paths: string[]; source: 'quota'}, VaultPreview];
   vault_recycle: [{token: string; confirmed: true}, {message?: string; error?: string}];

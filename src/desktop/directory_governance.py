@@ -13,6 +13,7 @@ from ..core.cleanup import classify_cleanup
 from ..core.files import scan_directory, stat_identity, validate_cleanup_path, validate_plain_path
 from ..core.linux_trash import move_trash_item, trash_destination, trash_info_path, write_trash_info
 from ..platforms import system
+from .directory_growth import DirectoryGrowth
 
 _RESIDUE = object()  # Only the package service can supply this provenance.
 _MATRIX = object()  # Only a verified matrix node can supply this provenance.
@@ -32,6 +33,7 @@ class DirectoryService:
         self._state_dir.mkdir(parents=True, exist_ok=True)
         self._state_dir = validate_plain_path(self._state_dir).resolve()
         self._file = self._state_dir / 'directories.json'
+        self._growth = DirectoryGrowth(self._state_dir / 'growth.json')
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._roots, self._vault, self._snapshots, self._watchers = {}, {}, {}, {}
@@ -125,6 +127,7 @@ class DirectoryService:
                                for item in reversed(list(self._vault.values()))],
                         busy=any(item['busy'] for item in self._roots.values()), generation=self._generation,
                         message=self._message, errors=list(self._errors),
+                        growth_latest=self._growth.events[0]['id'] if self._growth.events else None,
                         metric='普通文件逻辑大小；符号链接、重解析点和无法访问项不计入。')
 
     def add(self, path, limit_bytes):
@@ -158,6 +161,7 @@ class DirectoryService:
             self._pending.pop(id, None)
             self._snapshots.pop(id, None)
             self._writes.pop(id, None)
+            self._growth.forget(id)
             self._previews.clear()
             watcher = self._watchers.pop(id, None)
             self._save()
@@ -199,6 +203,10 @@ class DirectoryService:
         while not self._stop.wait(.1):
             with self._lock:
                 roots = [(id, item['path']) for id, item in self._roots.items()]
+            if roots:
+                self._growth.sample_io(time.monotonic())
+            else:
+                self._growth.stop_sampling()
             for id, path in roots:
                 if self._stop.is_set():
                     return
@@ -229,6 +237,8 @@ class DirectoryService:
                             if now - item.get('_last_scan', 0) >= 30:
                                 self._pending.setdefault(id, now)
                         if self._pending.get(id, now + 1) > now:
+                            if changed is False and id not in self._pending:
+                                self._growth.quiet(id, now)
                             continue
                         self._pending.pop(id, None)
                         item['busy'] = True
@@ -238,20 +248,47 @@ class DirectoryService:
                     with self._lock:
                         if id not in self._roots or self._stop.is_set():
                             continue
+                        previous = self._snapshots.get(id)
+                        total = snapshot.total_bytes
+                        event = self._growth.observe(id, previous[0] if previous else None, snapshot, total,
+                                                     time.monotonic(), analysis.by_file)
                         self._snapshots[id] = (snapshot, analysis)
                         self._generation += 1
-                        item.update(bytes=snapshot.total_bytes, over_bytes=max(0, snapshot.total_bytes - item['limit_bytes']),
+                        item.update(bytes=total, over_bytes=max(0, total - item['limit_bytes']),
                                     complete=snapshot.complete and watcher.available, monitoring=watcher.available,
                                     busy=False, generation=self._generation, checked_at=snapshot.timestamp,
                                     errors=list(snapshot.errors), _last_scan=now,
                                     status=('已检查；超限仅提示' if watcher.available else
                                             '通知覆盖不完整；每 30 秒定时检查，期间变化可能延迟'))
+                    if event is not None:
+                        self._growth.sample_io(event['_end'], force=True)
+                        with self._lock:
+                            if id in self._roots:
+                                self._growth.record(event, self._writes.get(id, {}))
                 except (OSError, ValueError) as error:
                     with self._lock:
                         if id in self._roots:
                             self._pending[id] = time.monotonic() + 30
                             self._roots[id].update(busy=False, complete=False, errors=[str(error)],
                                                    status='检查失败；30 秒后重试', _last_scan=time.monotonic())
+
+    def growth_history(self):
+        with self._lock:
+            return dict(events=self._growth.public(), error=self._growth.error)
+
+    def growth_preview(self, event_id, path):
+        with self._lock:
+            event = next((item for item in self._growth.events if item['id'] == event_id), None)
+            if event is None or event['root_id'] not in self._roots:
+                raise ValueError('该记录或对应的监测目录已失效')
+            source = next((item for item in event['files'] if item['path'] == path and item['can_recycle']), None)
+            if source is None:
+                raise ValueError('只能从该记录预览符合条件的临时文件')
+            preview = self.preview([path])
+            if self._previews[preview['token']][0]['manifest'] != {'.': source['identity']}:
+                self._previews.pop(preview['token'], None)
+                raise ValueError('文件已变化，请从当前目录列表重新核对')
+            return preview
 
     def rows(self, id, offset=0, limit=100):
         if type(offset) is not int or offset < 0 or type(limit) is not int or limit < 1:
