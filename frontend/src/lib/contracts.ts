@@ -5,7 +5,7 @@ export type Key = [pid: number, created: number]
 export type Workspace = 'cleanup' | 'large' | 'duplicates' | 'matrix'
 export type Page<T> = {rows: T[]; total: number}
 type Pagination = {offset?: number; limit?: number; query?: string}
-export type ProcessRow = {id: string; key: Key; name: string; rss: number | null; depth: number}
+export type ProcessRow = {id: string; key: Key; name: string; rss: number | null; depth: number; has_children: boolean}
 export type Point = [number, number | null]
 export type Fields = Record<string, string | number | boolean | null>
 export type QueueDepth = {basis:'D'|'I'|'Q'; window_seconds:number; avg_qd:number; max_qd:number; matched:number;
@@ -122,7 +122,7 @@ export type Calls = {
   python_env_preview: [{id: string}, PythonEnvironmentPreview];
   python_env_recycle: [{token: string; confirmed: true}, {path: string}];
   process_icons: [{keys: Key[]}, {icons: Record<string, string>; pending: boolean}];
-  process_rows: [Pagination & {tree?: boolean; sort?: string; key?: Key}, Page<ProcessRow>];
+  process_rows: [Pagination & {tree?: boolean; expand_tree?: boolean; tree_exceptions?: Key[]; sort?: string; key?: Key}, Page<ProcessRow>];
   process_select: [{key: Key}, Selected];
   process_stop: [{key: Key; confirmed: true}, {message: string; exited: boolean}];
   process_trace: [{enabled: boolean}, unknown];

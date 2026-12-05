@@ -60,12 +60,13 @@ export function Confirm({title, children, confirm, close, onConfirm, busy, requi
   </dialog>
 }
 
-export function VirtualRows<T>({rows, render, label, height = 340, rowHeight = 58, header}: {
-  rows: T[]; render:(row:T)=>ReactNode; label: string; height?:number; rowHeight?:number; header?:ReactNode
+export function VirtualRows<T>({rows, render, label, height = 340, rowHeight = 58, header, rowKey, className}: {
+  rows: T[]; render:(row:T)=>ReactNode; label: string; height?:number; rowHeight?:number; header?:ReactNode; rowKey?:(row:T)=>string; className?:string
 }) {
   const scroll = useRef<HTMLDivElement>(null)
-  const virtual = useVirtualizer({count:rows.length, getScrollElement:()=>scroll.current, estimateSize:()=>rowHeight, overscan:6})
-  return <div className="scroll-frame virtual-frame">
+  const virtual = useVirtualizer({count:rows.length, getScrollElement:()=>scroll.current, estimateSize:()=>rowHeight,
+    getItemKey:(index)=>rowKey ? rowKey(rows[index]) : index, overscan:6})
+  return <div className={'scroll-frame virtual-frame'+(className?' '+className:'')}>
     {header && <div className="virtual-header">{header}</div>}
     <div ref={scroll} className="virtual" style={{height}} aria-label={label}>
       {!rows.length && <p className="muted">暂无结果</p>}

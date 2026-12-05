@@ -260,9 +260,14 @@ class ProcessService:
                 result['selected']['report_time_offset'] = time.time() - time.monotonic()
             return _json(result)
 
-    def rows(self, offset=0, limit=100, query='', sort='rss', tree=False, key=None):
+    def rows(self, offset=0, limit=100, query='', sort='rss', tree=False, key=None,
+             expand_tree=True, tree_exceptions=None):
         offset, limit = _page(offset, limit)
-        if type(tree) is not bool: raise ValueError('无效的进程树开关')
+        if type(tree) is not bool or type(expand_tree) is not bool:
+            raise ValueError('无效的进程树开关')
+        if tree_exceptions is not None and not isinstance(tree_exceptions, list):
+            raise ValueError('无效的进程树展开状态')
+        exceptions = {_key(item) for item in (tree_exceptions or [])}
         if sort not in ('rss', 'delta', 'name', 'pid', 'seconds'):
             raise ValueError('无效的进程排序方式')
         query = str(query).strip().casefold()
@@ -278,21 +283,24 @@ class ProcessService:
         else:
             field = 'observed_seconds' if sort == 'seconds' else sort
             rows.sort(key=lambda row: (getattr(row, field) is not None, getattr(row, field) or 0), reverse=True)
-        depths = {}
+        depths, children = {}, {}
         if tree:
             active = {row.key for row in rows}
-            children = {}
             for row in rows:
                 parent = parents.get(row.key)
                 if parent not in active or parent == row.key or parent[1] > row.key[1]: parent = None
                 children.setdefault(parent, []).append(row)
             ordered, visited = [], set()
-            def visit(row, depth):
+            def visit(row, depth, visible=True):
                 if row.key in visited: return
                 visited.add(row.key)
-                depths[row.key] = depth
-                ordered.append(row)
-                for child in children.get(row.key, ()): visit(child, depth + 1)
+                if visible:
+                    depths[row.key] = depth
+                    ordered.append(row)
+                show_children = visible and (expand_tree != (row.key in exceptions))
+                for child in children.get(row.key, ()):
+                    visit(child, depth + 1, show_children)
+
             for row in children.get(None, ()): visit(row, 0)
             for row in rows:
                 if row.key not in visited: visit(row, 0)
@@ -300,6 +308,7 @@ class ProcessService:
         return _json({'total': len(rows), 'rows': [{'id': f'{row.key[0]}:{row.key[1]}',
             'key': row.key, 'name': row.name, 'rss': row.rss, 'delta': row.delta,
             'seconds': row.observed_seconds, 'depth': depths.get(row.key, 0),
+            'has_children': bool(children.get(row.key)),
             'parent_key': parents.get(row.key)} for row in rows[offset:offset + limit]]})
 
     def select(self, key):

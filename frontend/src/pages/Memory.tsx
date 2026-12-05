@@ -1,5 +1,5 @@
-import { lazy, Suspense, useState, useEffect, useRef, type FormEvent } from 'react'
-import { queryOptions, useQueries, useQuery } from '@tanstack/react-query'
+import { lazy, Suspense, useState, useEffect, useRef, type CSSProperties, type FormEvent } from 'react'
+import { keepPreviousData, queryOptions, useQueries, useQuery } from '@tanstack/react-query'
 import { Cpu } from 'lucide-react'
 import { useLocation, useSearchParams } from 'react-router'
 import { Confirm, DataFields, ErrorNotice, Pagination, Panel, useDesktop, useOperation, VirtualRows } from '../components/ui'
@@ -225,6 +225,18 @@ export function MemoryPage() {
   const [query,setQuery] = useState('')
   const [sort,setSort] = useState('rss')
   const [tree,setTree] = useState(true)
+  const [expansion,setExpansion] = useState<{open:boolean; exceptions:Key[]}>({open:true,exceptions:[]})
+  const treeOptions = tree ? {expand_tree:expansion.open,tree_exceptions:expansion.exceptions} : undefined
+  const exceptions = new Set(expansion.exceptions.map((key)=>key.join(':')))
+  function toggleBranch(key:Key) {
+    const id = key.join(':')
+    setExpansion((value)=>({...value,exceptions:value.exceptions.some((item)=>item.join(':')===id)
+      ? value.exceptions.filter((item)=>item.join(':')!==id) : [...value.exceptions,key]}))
+  }
+  function toggleAll(open:boolean) {
+    setExpansion({open,exceptions:[]})
+    setPage(0)
+  }
   const [params] = useSearchParams()
   const location = useLocation()
   const recommendation = location.state?.recommendation as Exclude<AiAction,{kind:'cleanup'}> | undefined
@@ -239,8 +251,14 @@ export function MemoryPage() {
     setFocused(key);setQuery(String(pid));setPage(0)
     void run(async()=>{await desktop('process_select',{key})})
   },[pid,created,location.key,run])
-  const processes = useQuery({queryKey:['processes',page,query,sort,tree,focused],refetchInterval:1000,
-    queryFn:()=>desktop('process_rows',{offset:page*100,limit:100,query,sort,tree,key:focused})})
+  const processes = useQuery({queryKey:['processes',page,query,sort,tree,focused,treeOptions],refetchInterval:1000,
+    placeholderData:keepPreviousData,
+    queryFn:()=>desktop('process_rows',{offset:page*100,limit:100,query,sort,tree,key:focused,...treeOptions})})
+  useEffect(()=>{
+    if (processes.isPlaceholderData || !processes.data) return
+    const lastPage = Math.max(0, Math.ceil(processes.data.total/100)-1)
+    if (page>lastPage) setPage(lastPage)
+  },[page,processes.data,processes.isPlaceholderData])
   const selected = focused && memory.selected?.key.join(':')!==focused.join(':') ? null : memory.selected
   const suggestion = recommendation?.key.join(':')===selected?.key.join(':') ? recommendation : undefined
   const rows = processes.data?.rows ?? []
@@ -261,24 +279,38 @@ export function MemoryPage() {
     <div className="columns"><Panel title="进程">
       <div className="row"><input value={query} onChange={(event)=>{setQuery(event.target.value);setFocused(undefined);setPage(0)}} placeholder="搜索进程或 PID" aria-label="搜索进程或 PID"/>
         <select value={sort} onChange={(event)=>{setSort(event.target.value);setPage(0)}} aria-label="进程排序"><option value="rss">RSS</option><option value="pid">PID</option><option value="name">名称</option></select>
-        <label><input type="checkbox" checked={tree} onChange={(event)=>{setTree(event.target.checked);setPage(0)}}/> 进程树</label></div>
+        <label><input type="checkbox" checked={tree} onChange={(event)=>{setTree(event.target.checked);setPage(0)}}/> 进程树</label>
+        {tree && <>
+          <button type="button" disabled={expansion.open && !expansion.exceptions.length} onClick={()=>toggleAll(true)}>全部展开</button>
+          <button type="button" disabled={!expansion.open && !expansion.exceptions.length} onClick={()=>toggleAll(false)}>全部折叠</button>
+        </>}
+      </div>
       <ErrorNotice error={error||processes.error}/>
-      <VirtualRows rows={rows} label="进程列表" height={520} rowHeight={48}
+      <VirtualRows rows={rows} rowKey={(row)=>row.id} className="process-list" label="进程列表" height={520} rowHeight={64}
         header={<div className="process-list-layout process-head" aria-hidden="true">
           <div className="process-columns"><span>进程名称</span><span>PID</span><span>内存</span></div><span>AI</span>
-        </div>} render={(row)=><div className="process-list-layout">
-        <button disabled={busy} aria-pressed={row.key[0]===selected?.key[0]&&row.key[1]===selected?.key[1]}
-          onClick={()=>void run(async()=>{await desktop('process_select',{key:row.key})})}
-          className="process-columns process-row">
-          <span className="process-name" style={{paddingInlineStart:Math.min(row.depth,5)*8}} title={row.name}>
-            {processIcons.get(row.key.join(':')) ? <img className="process-icon" src={processIcons.get(row.key.join(':'))} alt=""/>
-              : <Cpu className="process-icon process-icon-default" aria-hidden="true"/>}
-            <span>{row.name}</span>
-          </span>
-          <span>{row.key[0]}</span><span>{formatBytes(row.rss)}</span>
-        </button>
-        <AiRowButton label="AI 分析与预测" target={row.name+' · PID '+row.key[0]} onClick={()=>setAnalysis(row)}/>
-      </div>}/>
+        </div>} render={(row)=>{
+          const id = row.key.join(':')
+          const expanded = expansion.open!==exceptions.has(id)
+          const depth = Math.min(row.depth,5)
+          return <div className="process-list-layout process-list-item" style={{'--process-depth':tree ? depth : 0} as CSSProperties}>
+            {tree && row.has_children && <button type="button" className="process-toggle" aria-expanded={expanded}
+              aria-label={(expanded?'折叠':'展开')+' '+row.name+' · PID '+row.key[0]}
+              onClick={()=>toggleBranch(row.key)}>{expanded?'▾':'▸'}</button>}
+            <button disabled={busy} aria-pressed={row.key[0]===selected?.key[0]&&row.key[1]===selected?.key[1]}
+              onClick={()=>void run(async()=>{await desktop('process_select',{key:row.key})})}
+              className="process-columns process-row">
+              <span className="process-name" title={row.name}>
+                {tree && <span className="process-tree-space" aria-hidden="true"/>}
+                {processIcons.get(id) ? <img className="process-icon" src={processIcons.get(id)} alt=""/>
+                  : <Cpu className="process-icon process-icon-default" aria-hidden="true"/>}
+                <span className="process-label">{row.name}</span>
+              </span>
+              <span>{row.key[0]}</span><span>{formatBytes(row.rss)}</span>
+            </button>
+            <AiRowButton label="AI 分析与预测" target={row.name+' · PID '+row.key[0]} onClick={()=>setAnalysis(row)}/>
+          </div>
+        }}/>
       <Pagination result={processes.data} page={page} change={setPage}/>
     </Panel><div>{selected ? <ProcessDetails key={location.key+selected.key.join(':')} process={selected} recommendation={suggestion?.kind==='low_priority'?undefined:suggestion}/> : <Panel title="资源明细"><p className="muted">选择一个进程查看资源明细。</p></Panel>}</div></div>
     {analysis && <AiDrawer input={{mode:'process',key:analysis.key}} title={'AI 分析与预测 · '+analysis.name+' · PID '+analysis.key[0]}
