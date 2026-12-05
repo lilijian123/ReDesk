@@ -1,83 +1,108 @@
 # ReDesk
 
-ReDesk 是一款桌面资源观察与清理工具，用于查看进程的内存、CPU 和 I/O，分析文件占用，预览回收，并追踪 Linux 块 I/O。
+ReDesk 是一款基于 **Tauri 2 + React + TypeScript + Python Sidecar** 的 Linux 桌面资源治理与块 I/O 分析工具。
 
-Linux 桌面使用 **Tauri 2 + React + TypeScript**。Rust 负责桌面宿主、块轨迹分析、文件扫描和 Linux 内核监测。独立运行的 Python Sidecar 管理设置、任务状态、回收确认、应用与环境清理，以及 DeepSeek 请求。请以普通用户运行桌面应用。
+- **以普通用户启动原生桌面**。源码启动与安装版都由 Tauri 加载内置页面，并使用同一套桌面通信。
+- **用 PSI 和 cgroup v2 预防 OOM**。内存压力升高时，护栏在已委派的子树中临时收紧低优先级进程的 `memory.high`，压力回落后恢复。
+- **追查 60 秒内的目录空间突增**，把净增长与进程写入记录关联，列出主要增长文件和可回查的嫌疑进程。
+- **用真实块轨迹生成回放和压测输入**。从 `blktrace` 采集结果预览 I/O 特征，并导出 MQSim 轨迹或 fio 测试配置。
+- **在列表里用 DeepSeek 解读文件与进程**，依据文件元数据解释清理风险，结合进程资源样本预测趋势。可执行建议沿用桌面核对流程。
 
-## 项目结构
+## 项目目录结构
 
 ```text
 ReDesk/
-├── frontend/
-│   ├── src/react.tsx                  全局布局、嵌套路由和任务状态条
-│   ├── src/react.css                  浅蓝工作台、深色主题与自适应布局
-│   ├── src/lib/                       IPC 契约、Tauri 调用与界面状态
-│   ├── src/components/                窗口标题栏、确认、分页和表格
-│   ├── src/pages/Memory.tsx            进程列表、资源趋势与高级工具
-│   ├── src/pages/Settings.tsx          外观、模型、密钥与演示设置
-│   ├── src/pages/Capture.tsx           长时块 I/O、会话与两类导出
-│   ├── src/pages/Directories.tsx       目录配额、活跃写入与突增时间线
-│   ├── src/pages/Files.tsx             分类、大文件、查重、AI 资产和目录视图
-│   ├── src/pages/PythonEnvironments.tsx 环境残留扫描
-│   ├── src/pages/Apps.tsx              应用清单、卸载预演与残留
-│   └── tests/                         桌面通信和 Sidecar 测试
-├── src-tauri/
-│   ├── src/main.rs                    Tauri 窗口、IPC 请求和事件转发
-│   ├── src/native/mod.rs              Linux 原生操作入口
-│   ├── src/native/trace.rs            块轨迹解码、特征预览、MQSim 和 fio
-│   ├── src/native/scanner.rs          并行目录遍历、空间矩阵和查重
-│   ├── src/native/sys_monitor.rs      进程采样、cgroup v2、PSI 和目录监听
-│   ├── sidecar/entry.py               Python JSON Lines 入口与工作进程入口
-│   ├── capabilities/                 主窗口 IPC 与窗口控制权限
-│   └── tauri.conf.json                静态资源、Sidecar 与 .deb 打包
-├── tools/                            Python 功能测试
-└── src/
-    ├── desktop/                      API 分发、设置、任务、应用与清理服务
-    ├── core/                         文件身份、分类、保护路径和回收站
-    └── platforms/linux/
-        ├── native_*.py                调用 Rust 工作进程，整理返回数据
-        ├── block_trace.py             短时采集与设备识别
-        ├── long_trace.py              独立采集会话、进度和任务恢复
-        └── long_trace_records.py      旧 MQSim 任务续转和 Python 参考实现
+├── run.sh                             原生桌面启动入口
+├── requirements.txt                   Python 依赖
+├── frontend/                          React 前端
+│   ├── src/react.tsx                  界面入口、路由和全局任务条
+│   ├── src/react.css                  主题与通用布局
+│   ├── src/lib/                       桌面通信、类型和界面状态
+│   ├── src/components/                共用列表、确认弹窗和 AI 面板
+│   ├── src/pages/                     内存、文件、目录、应用和 I/O 采集页面
+│   └── tests/                         前端单测与打包后通信检查
+├── src-tauri/                         Tauri 宿主与 Rust 工作进程
+│   ├── tauri.conf.json                静态页面、Sidecar 和 Debian 打包
+│   ├── capabilities/                  主窗口权限
+│   ├── src/main.rs                    宿主、原生保存框与事件转发
+│   ├── src/native/                    Linux 原生实现
+│   │   ├── mod.rs                     Linux 原生路由
+│   │   ├── scanner.rs                 目录扫描、空间矩阵和查重入口
+│   │   ├── sys_monitor.rs             进程、压力和目录监听入口
+│   │   └── trace.rs                   块轨迹分析与导出入口
+│   └── sidecar/entry.py               Python 桌面服务与工作进程入口
+├── src/                               Python 服务与核心逻辑
+│   ├── core/                          文件身份、分类、保护路径和回收
+│   ├── desktop/                       API、设置、清理管理和 AI 服务
+│   └── platforms/linux/               Linux 平台适配
+│       ├── native_monitor.py          Rust 监测进程通信
+│       ├── block_trace.py             短时块轨迹采集
+│       ├── long_trace.py              长时会话与独立工作进程
+│       └── long_trace_records.py      Python 参考实现和旧任务续转
+└── tools/                             Python 功能检查
 ```
 
-## 模块间调用关系
+## 系统架构与模块调用
 
 ```mermaid
 flowchart LR
-  UI["React 页面"] -->|桌面请求| Host["Tauri 宿主"]
-  Host -->|JSON Lines| Python["Python Sidecar"]
-  Python --> Trace["Rust 块轨迹处理"]
-  Python --> Scan["Rust 文件扫描与查重"]
-  Python --> Monitor["Rust 进程与目录监测"]
-  Python --> Services["应用清理、环境清理与 DeepSeek"]
-  Host -->|生成 fio 画像和配置| Trace
-  Python -->|服务状态和任务进度| Host
-  Host -->|python-state| UI
+  subgraph Frontend["前端渲染层 · React + Query / Zustand"]
+    UI["React 页面"]
+    State["React Query / Zustand"]
+  end
+  subgraph Host["Tauri Rust 宿主"]
+    Gateway["IPC 网关"]
+    Export["Rust fio 生成 / 原生保存框"]
+  end
+  subgraph Workers["Python Sidecar 与独立 Worker"]
+    Api["Python API / 应用 / 环境 / AI"]
+    Settings["本地设置"]
+    Scan["Rust 扫描与查重"]
+    Monitor["Rust 进程与目录监测"]
+    Trace["独立长时采集 / 转换"]
+  end
+  subgraph Linux["Linux 内核与系统工具"]
+    Proc["/proc · PSI"]
+    Cgroup["cgroup v2"]
+    FS["文件系统 · inotify"]
+    Tools["blktrace · blkparse · perf · filefrag"]
+  end
+  UI -->|desktop_call| Gateway
+  Gateway -->|JSON Lines| Api
+  Gateway -->|fio 画像和保存| Export
+  Api -->|轨迹来源| Export
+  Api --> Settings
+  Api --> Scan
+  Api --> Monitor
+  Api --> Trace
+  Api -->|短时采集| Tools
+  Api -->|服务状态| Gateway
+  Gateway -->|python-state| State
+  State -->|更新页面| UI
+  Scan --> FS
+  Monitor --> Proc
+  Monitor --> Cgroup
+  Monitor --> FS
+  Trace --> Tools
 ```
 
-Tauri、Python Sidecar 和 Rust 工作进程均以普通用户运行。Python 保留扫描时记录的文件身份，负责分类与分页，也在执行回收前再次核验文件身份。Sidecar 汇总扫描、采集和监控状态，由 Tauri 推送到界面。React Query 接收服务状态，Zustand 管理全局任务栏的状态。
+普通请求经 `desktop_call` 进入 Tauri，宿主与 Python Sidecar 通过 JSON Lines 交换请求和状态。Tauri 将状态转发为 `python-state`，React Query 更新服务数据，Zustand 管理任务条。长时采集默认可在关窗后继续，也可选择关窗即停。转换由独立进程执行，重开后可查看会话进度。Python 设置服务在锁内通过临时文件原子替换配置，再将规则和阈值传给 Rust 工作进程。
 
-长采集和转换使用独立工作进程。应用关闭后任务可继续，重开后能查看会话和进度。采集设置也可选择关窗时停止。新的 MQSim 转换由 Rust 按设备输出，已有 SQLite 检查点的任务仍可通过 Python 续转。指定 PID 时，长时导出仅归集进程存活期间可核验的主线程事件，原始文件保留所选设备的请求。将原始文件保存到另一块磁盘可以避免采集到追踪文件自身的写入。
+## 前置依赖与环境要求
 
-仓库保留源码、依赖锁文件、前端和 Python 测试。虚拟环境、依赖安装目录、编译产物、用户配置与密钥存放在本地。提交消息使用 `类型 : 摘要`，例如 `docs : 更新安装说明`。
+### 基础系统与编译依赖
 
-## Ubuntu 安装与启动
-
-以下步骤适用于 Ubuntu 22.04 LTS 或更新的 Ubuntu LTS。需要 X11、Wayland 或 WSL2 + WSLg。使用 WSL 时，请在 Ubuntu 终端执行下面的命令。若已经拿到与系统架构匹配的 ReDesk `.deb`，可直接跳到第 4 步。 [Tauri Linux 构建依赖](https://v2.tauri.app/start/prerequisites/#linux)
-
-### 1. 安装系统依赖
+面向 Ubuntu 22.04 LTS 或更新版本，需使用 X11、Wayland 或 WSL2 + WSLg。源码构建需要稳定版 Rust/Cargo、Node.js 22（至少 22.22.0）、npm、Python 3 与 WebKit2GTK 4.1 开发库。使用 `.deb` 安装时，APT 会安装包声明的运行依赖。
 
 ```bash
 sudo apt update
 sudo apt install -y ca-certificates curl git file build-essential pkg-config \
-  libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev \
-  librsvg2-dev python3-venv python3-apt fonts-noto-cjk
+  libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libdbus-1-dev libayatana-appindicator3-dev \
+  librsvg2-dev python3 python3-venv fonts-noto-cjk
 ```
 
-### 2. 安装 Rust 和 Node.js
-
-若已安装 Rust 稳定版和 Node.js 22.22.0 或更新的 22.x，可直接运行末尾的版本检查。新装环境可以使用 rustup 和 nvm。 [Rust 安装](https://rust-lang.org/learn/get-started/) · [nvm 安装](https://github.com/nvm-sh/nvm#installing-and-updating)
+<details>
+<summary>展开查看工具链安装命令</summary>
 
 ```bash
 curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
@@ -92,15 +117,45 @@ source "$NVM_DIR/nvm.sh"
 nvm install 22
 nvm use 22
 
+rustc --version
+cargo --version
 node --version
 npm --version
-cargo --version
-rustc --version
+python3 --version
 ```
 
-### 3. 下载源码并准备运行环境
+</details>
 
-已有仓库时直接进入仓库根目录。其他命令均在根目录执行。
+### 按需增强工具
+
+| 工具包名 | 对应功能模块 | 缺失时的降级表现 |
+| --- | --- | --- |
+| `blktrace` | 短时块设备和文件采集、长时采集，软件包同时提供 `blkparse` | 无法使用相应的 blktrace 采集模式。可用的 perf 模式独立工作。 |
+| `e2fsprogs` | 用 `filefrag` 将 ext4 文件映射到块地址 | 无法使用 ext4 文件范围采集。 |
+| `linux-tools-generic` | 通过 `perf` 采集进程树的块 I/O | 缺少可用的 `perf` 时，进程树采集模式不可用。 |
+| `python3-apt` | 通过系统 Python 查询 APT 软件、依赖和孤儿候选 | APT 依赖查询不可用。桌面应用清单仍可浏览。 |
+| `fio` | 在本机校验或运行已导出的 `.fio` | 仍可生成配置。本机无法用 fio 校验语法或运行压测。 |
+| `snapd` / `flatpak` | 列出并卸载对应来源的包 | 缺哪个工具，就无法使用对应来源的包管理操作。 |
+| `xdg-utils` | 使用 `xdg-open` 打开长时采集与导出目录 | 无法从采集界面直接打开目录。 |
+
+块设备追踪还取决于内核、设备和权限。在需要 sudo 授权的场景，可在启动 ReDesk 的同一终端执行 `sudo -v`，随后以普通用户启动应用。WSL2 的采集范围受虚拟块设备和当前内核限制。
+
+## 安装与启动方式
+
+### 方式 A · 安装 .deb 发行版（普通用户）
+
+准备与系统架构匹配的 ReDesk `.deb`。在终端按提示输入安装包的绝对路径，安装后用 `redesk` 启动，也可在系统应用菜单搜索 **ReDesk**。
+
+```bash
+read -r -p 'ReDesk .deb 的绝对路径：' deb
+sudo apt update
+sudo apt install "$deb"
+redesk
+```
+
+### 方式 B · 源码构建与 ./run.sh 原生启动（开发者）
+
+已有 Git 工作副本时，直接进入仓库根目录执行依赖安装和启动命令。
 
 ```bash
 git clone https://github.com/lilijian123/ReDesk.git
@@ -109,119 +164,101 @@ cd ReDesk
 python3 -m venv .venv-linux
 .venv-linux/bin/python -m pip install -r requirements.txt pyinstaller
 npm ci --prefix frontend
+./run.sh
 ```
 
-从源码运行时，在仓库根目录执行 `./run.sh`。需要生成安装包时执行以下命令。
+`./run.sh` 构建 React 静态资源、打包 Python Sidecar 并启动 Tauri 原生窗口。修改源码后，关闭窗口再运行该脚本。需要打包 `.deb` 时，在同一目录执行以下命令。默认输出在 `src-tauri/target/release/bundle/deb/`，设置了 `CARGO_TARGET_DIR` 时则在该目录下的 `release/bundle/deb/`。
 
 ```bash
 REDESK_PYTHON="$PWD/.venv-linux/bin/python" \
   ./frontend/node_modules/.bin/tauri build --bundles deb
-ls -1 src-tauri/target/release/bundle/deb/*.deb
 ```
 
-构建会打包 Python Sidecar 和 React 静态资源。首次构建需要下载 Rust 和前端依赖。若设置了 `CARGO_TARGET_DIR`，安装包会位于该目录下的 `release/bundle/deb/`。 [Tauri Debian 打包](https://v2.tauri.app/distribute/debian/)
+<details>
+<summary>WSLg 窗口白屏时的兼容启动</summary>
 
-### 4. 安装、启动并验证
-
-将下方 `.deb` 路径替换为构建日志显示的文件名，或换成下载的安装包路径。使用 `apt install` 可同时安装包声明的运行依赖。
-
-```bash
-sudo apt update
-sudo apt install ./src-tauri/target/release/bundle/deb/ReDesk_0.1.0_amd64.deb
-redesk
-```
-
-应用也可从系统菜单搜索 **ReDesk** 打开。看到「内存监测」页面和真实进程列表后，可进入「文件清理」，选择一个自己创建的测试目录并执行扫描。请用普通用户启动。
-
-若 WSLg 环境中窗口白屏，可从 Ubuntu 终端用 X11 兼容方式启动。
+在 Ubuntu WSL 终端按前面的安装方式选择对应命令。源码方式需要在仓库根目录执行。
 
 ```bash
+# 已安装 .deb
 GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1 redesk
+
+# 从源码启动
+GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1 ./run.sh
 ```
 
-### 5. 按需启用块 I/O 和卸载功能
+</details>
 
-```bash
-sudo apt install -y blktrace e2fsprogs python3-apt xdg-utils
-# 需要 perf 模式时安装 Ubuntu 的 perf
-sudo apt install -y linux-tools-generic
-# 需要对应的包管理功能时，再安装 Snap 或 Flatpak
-# sudo apt install -y snapd
-# sudo apt install -y flatpak
-```
+## 核心功能与工程边界
 
-`blktrace` 软件包同时提供 `blkparse`，`e2fsprogs` 提供 `filefrag`。块设备采集需要内核与设备支持。在启动应用的同一个 Ubuntu 终端执行 `sudo -v`，再运行 `redesk` 以便采集工具获得授权。APT、Snap 及系统级 Flatpak 的卸载授权由系统处理。WSL2 的块追踪范围取决于虚拟块设备和当前内核。
-
-### 原生桌面开发模式
-
-安装依赖后，在仓库根目录以普通用户运行 `./run.sh`。脚本先构建前端静态资源，再打包 Python Sidecar，最后打开 Tauri 桌面窗口。源码启动和安装版都从 Tauri 内置资源加载页面，并通过本地 IPC 访问 Sidecar。修改源码后关闭窗口，再运行 `./run.sh`。若提示找不到 `cargo`，在同一终端执行 `source "$HOME/.cargo/env"` 后重试。
-
-## 功能模块
-
-以下模块对应新版 Linux 桌面的导航和操作入口。
-
-| 模块 | 功能 |
+| 功能模块 | 可用操作 |
 | --- | --- |
-| **内存监测** | 每秒刷新进程资源，支持进程树、RSS、CPU 和读写速率。资源明细提供内存构成、线程排行、打开文件、内存映射、趋势和文件调用跟踪。结束进程前会复核 PID 和创建时间，通过 pidfd 向所选进程发送 SIGTERM。已委派的 cgroup v2 子树可用于设置 CPU、内存和块 I/O 限额。 |
-| **文件清理** | 默认选择用户主目录，可调整扫描范围。提供分类清理、大文件、重复文件和空间分布。空间矩阵支持下钻、面包屑返回，以及通过右键预览回收或加入扫描排除。查重支持保留修改时间最早、最晚或路径最浅的副本。AI 模型文件与数据集缓存单独标为迁移候选。核对预览后可将文件移入系统回收站，并查看最近 20 次回收报告。预览和执行都会核验文件身份。 |
-| **目录配额** | 通过递归 inotify 监测目录，通知覆盖不完整时每 30 秒检查。显示最近 60 秒的活跃写入进程 Top 3，可跳转到内存监测定位进程。「空间突增时间线」记录目录增长、疑似进程和主要增长文件，支持预览回收符合条件的临时文件。 |
-| **环境清理** | 在文件清理中识别 venv、Conda、Poetry、Pipenv、字节码和 pip/uv 缓存，按空间占用、更新时间和项目活动给出优先级。符合安全条件的失效虚拟环境和字节码目录可预览回收，包管理器缓存可查看路径和占用。 |
-| **应用清理** | 发现 XDG、Snap、Flatpak 注册的桌面应用，也可查看指定目录中的 `.desktop` 登记。支持查询 APT 依赖和孤儿候选、预演 `remove` 或 `purge`，以及确认后卸载 APT、Snap、Flatpak 应用。卸载残留按高、中、低置信度标记，可回收项默认只勾选高置信度项。APT 查询依赖系统的 `python3-apt`，实际卸载可能请求系统授权。 |
-| **设置** | 切换主题、设置长时采集的最低磁盘预留空间并配置 DeepSeek。AI 功能可分析进程、预测趋势和解读清理项，文件解读仅发送元数据与风险依据。可操作的建议会打开现有确认流程，由用户核对参数后执行。密钥加密保存在应用配置目录。 |
-| **块 I/O 追踪** | 在进程资源明细中选择 perf 进程树、blktrace ext4 文件、指定 PID 或整块设备模式，最长采集 30 秒。「进程 I/O 采集」提供长时会话、原始文件和后台转换。短时与长时结果均可预览 I/O 特征或导出 MQSim，长时会话还可导出 fio 配置。 |
+| 内存监测 | 每秒刷新资源和进程列表。进程树支持单分支展开和折叠、全部展开和折叠，刷新时按 PID 和启动时间保留状态。查看 RSS、CPU、读写速率、内存构成、线程、打开文件和内存映射。 |
+| 行内 AI | 在文件列表解读用途与清理或迁移风险，可核对建议的清理目录。在进程列表解读行为与资源趋势，可核对预填的限额或低优先级设置。未配置密钥时可从抽屉进入设置。 |
+| 文件清理与空间矩阵 | 分类清理、大文件、重复文件及 AI 资产查看。空间矩阵支持下钻、面包屑返回、预览移入应用回收站和添加扫描排除项。 |
+| 目录配额 | 查看目录占用、最近 60 秒活跃写入进程 Top 3 和空间突增时间线，可定位进程并预览回收符合条件的大文件。 |
+| 环境清理 | 识别 venv、Conda、Poetry、Pipenv、Python 字节码和 pip/uv 缓存，显示空间占用和清理优先级。符合条件的项目可预览回收。 |
+| 应用清理 | 查看桌面应用、APT 依赖及卸载残留。支持确认后卸载 APT、Snap 和 Flatpak 软件。高、中、低置信度分开展示，默认只勾选高置信度的可回收项。 |
+| 块 I/O 追踪 | 短时支持 perf 进程树、blktrace 指定 PID、ext4 文件和整设备模式。长时捕获支持后台转换，提供 I/O 特征预览、MQSim 导出和 fio 配置导出。 |
 
-同分区回收通常不会立即释放磁盘空间。分类清理、大文件和重复文件使用系统回收站，目录配额与卸载残留通过应用回收站管理。
+### 进程身份、限额与压力护栏
 
-### 持久化限额与压力护栏
+发送 SIGTERM 前复核 PID 和启动时间，Linux 使用 pidfd 操作进程。持久化限额按可执行文件路径、进程名、命令行关键词的顺序选取一条，同类规则以最近保存的为准。临时手动限额在该进程生命周期内优先。使用限额前需将 `REDESK_CGROUP_ROOT` 指向已委派给当前用户的 cgroup v2 子树，并在该子树内启动目标进程。
 
-在「内存监测」设置进程限额时，可勾选「保存为持久化规则」。ReDesk 依次按可执行文件路径、进程名、命令行关键词匹配，只应用一条规则。同类规则以最近保存的为准，界面会显示命中的规则及匹配方式。临时手动限额在当前进程生命周期内优先，进程重启后重新匹配。
+界面显示内存和 I/O PSI 的 `some`、`full` avg10，以及 Swap 和 ZRAM。启用护栏后，按内存 `some` 阈值触发，只对明确列为低优先级且符合条件的进程收紧 `memory.high`。系统关键进程和白名单跳过，临时接管与现有受管组收紧均可恢复。
 
-「系统压力与 ZRAM」显示内存和 I/O 的 PSI `some`、`full` avg10，以及 Swap、ZRAM 使用情况。启用 OOM 预防护栏后，内存 `some` 达到阈值时，可在已委派的 cgroup v2 子树中对明确列为低优先级的进程收紧 `memory.high`。护栏跳过关键系统进程和白名单，区分临时接管与收紧现有受管组，支持自动恢复和从全局任务条手动恢复。
+### 目录增长归因、文件核验与 AI 隐私
 
-使用资源限额前，将启动环境的 `REDESK_CGROUP_ROOT` 指向已委派给当前用户的专用 cgroup v2 子树，并在该子树内启动需要管理的进程。界面会显示当前可用的控制器。
+递归 inotify 通知用于触发目录检查。通知覆盖不完整时每 30 秒补查。目录在 60 秒窗口内净增长达到 500 MiB 时记录时间、主要新增或膨胀文件和嫌疑进程。路径追踪命中优先作为关联依据，`/proc/<pid>/io` 的 `write_bytes` 增量只说明进程在窗口内有写入，无法单独证明写入了该目录。
 
-限额规则、白名单与压力阈值由 Python 设置服务统一写入。服务在锁内通过临时文件原子替换配置，再将配置值传给 Rust 工作进程。
+文件在生成回收预览和执行回收时都核验身份，Linux 核对设备号、inode、大小和时间戳。分类清理、大文件和重复文件使用系统回收站，目录相关回收及卸载残留由应用回收站管理。同分区回收通常不会立即释放空间。
 
-### 磁盘空间异常增长溯源
+DeepSeek 文件解读只发送名称、路径、大小、修改时间和分类风险依据。用户主目录在路径示例中缩写为 `~`，文件内容留在本机。进程预测使用 RSS、CPU、I/O、可用趋势样本、cgroup 和 PSI，命令行仅包含可执行文件名和选项名。预测依赖采样范围，可执行建议需要用户核对并确认。API Key 加密保存在应用配置目录。
 
-「空间突增时间线」在受监控目录 60 秒内净增长达到 500 MiB 时记录事件。写入路径匹配和进程 I/O 增量用于列出嫌疑进程，其中 I/O 增量只能说明进程在该窗口内有写入活动。
+### 采集护栏、队列深度与导出格式
 
-账本保存在 `${XDG_DATA_HOME:-$HOME/.local/share}/ReDesk/governance/growth.json`。升级后会继续读取同一文件，新增记录仍使用原有结构。
+长时采集默认预留 2048 MiB，可在设置中调整。采集进程检查输出分区，当可用空间降至预留阈值时自动停止，并在会话中显示原因。建议将追踪文件写到另一块磁盘，以减少采集对目标设备的影响。指定 PID 的长时分析只归集能复核身份的主线程请求，原始文件仍保留所选设备的请求。
 
-### 块 I/O 追踪、MQSim 与 fio
+I/O 特征预览包括读写比例、块大小分布、LBA 抽样、队列深度均值和峰值。队列深度按设备匹配派发与完成事件（`D → C`）。缺少派发事件时优先尝试 `I → C`，再尝试 `Q → C`，页面会标注包含排队时间的回退口径。存在派发事件但无法匹配完成时，该设备没有可用的队列深度结果。
 
-Ubuntu 的 perf 模式需要 `linux-tools-generic`，文件与整设备模式需要 `blktrace` 和 `blkparse`（由 Ubuntu 的 `blktrace` 软件包提供）。文件模式还需要 `filefrag`。需要授权时，在启动应用的同一终端执行 `sudo -v`，再以普通用户启动 ReDesk。指定 PID 模式可自动查找进程打开文件背后的块设备，也可手动选择。系统生成的回写请求和未能复核身份的短命线程不会归入指定 PID。可用 `btt` 另行检查原始设备采集。
+- **MQSim** 的无表头五列依次是相对时间（纳秒）、设备号（固定为 `0`）、起始 LBA、512 字节扇区数、读写标记（读 `1`、写 `0`）。长时多设备转换按设备分别导出，共用时间原点。回放时在工作负载配置中填写 `File_Path`，将 `Time_Unit` 设为 `NANOSECOND`，同时确保仿真设备的地址范围覆盖轨迹。
+- **fio** 可从已停止且无已知事件丢失的长时会话导出。选定设备和可写测试目录后，原生保存框生成 `.fio` 文件。配置根据轨迹估算随机比例（`percentage_random`）、块大小分布（`bssplit`）和队列深度（`iodepth`）。混合读写配置还会写入读请求百分比（`rwmixread`）。保存为 `workload.fio` 后可在该文件所在目录运行 `fio --parse-only ./workload.fio` 校验配置语法，手动运行配置才会产生实际读写负载。
 
-MQSim 导出的五列依次是相对时间（纳秒）、设备号（固定为 `0`）、起始 LBA、512 字节扇区数、读写标记（读 `1`、写 `0`）。将文件路径填入工作负载配置的 `File_Path`，将 `Time_Unit` 设为 `NANOSECOND`。SSD 配置需要覆盖导出设备的最大请求地址。多设备采集时，每个设备导出一个文件，共用同一时间原点。可先用一个直接读写测试进程在单设备采集，再用 `MQSim -i ssdconfig.xml -w workload.xml` 验证回放。工作负载中的 `Percentage_To_Be_Executed` 设为 `100`。在 WSL2 中，这些请求来自虚拟块设备。
+## 开发检查与验证矩阵
 
-长时采集默认预留 2048 MiB，可在「设置」修改最低预留量，也可为单次采集设置更高的值。达到预留水位时会停止采集并在会话中显示原因。I/O 特征预览显示读写比例、块大小、LBA 抽样和分桶队列深度的均值与峰值。队列深度优先采用设备派发到完成（`D → C`），缺少派发事件时界面会注明采用的回退口径。
+在 Linux 仓库根目录执行。先按源码方式准备依赖。Python 功能检查和打包后通信检查使用命令块中生成的 Rust 工作进程路径。安装了 `fio` 时，相关测试也会调用它校验配置语法。
 
-在已停止且无已知事件丢失的长时会话中，点击「导出 fio 配置」，选择设备和可写的测试文件目录，再通过原生保存框保存 `.fio`。参数摘要包括读写与顺序比例、块大小和估算的 `iodepth`。如安装了 fio，可运行 `fio --parse-only ./workload.fio` 校验语法。导出和语法校验都只产生或读取配置。手动执行配置时，fio 才会在所选目录创建测试文件并产生实际读写负载。
-
-## 开发检查
-
-安装依赖后，在 Linux 仓库根目录执行以下命令。Rust 测试会用同一份样本对比两种块轨迹实现，装了 fio 时也会检查配置语法。第二组命令在临时目录中检查大目录扫描、文件身份、目录监听、空间突增和打包后的 Sidecar。原生桌面启动时会自动连接 Rust 工作进程。
-
-```bash
-npm --prefix frontend run react:check
-npm --prefix frontend run test:unit
-
-REDESK_PYTHON="$PWD/.venv-linux/bin/python" \
-  npm --prefix frontend run build:desktop
-cargo check --locked --manifest-path src-tauri/Cargo.toml
-cargo test --locked --manifest-path src-tauri/Cargo.toml
-cargo build --locked --manifest-path src-tauri/Cargo.toml
-```
+| 检查项 | 执行命令 | 验证目标 |
+| --- | --- | --- |
+| TypeScript | `npm --prefix frontend run react:check` | 页面与桌面通信类型 |
+| 前端单测 | `npm --prefix frontend run test:unit` | 桌面通信、文件对话框与前端格式化 |
+| 桌面构建 | `REDESK_PYTHON="$PWD/.venv-linux/bin/python" npm --prefix frontend run build:desktop` | 静态资源构建与目标平台 Sidecar 打包 |
+| Rust 检查 | `cargo check --locked --manifest-path src-tauri/Cargo.toml` | 锁定依赖下的宿主与原生模块编译检查 |
+| Rust 单测 | `cargo test --locked --manifest-path src-tauri/Cargo.toml` | 原生路由、扫描、系统监测与轨迹导出 |
+| Rust 可执行文件 | `cargo build --locked --manifest-path src-tauri/Cargo.toml` | 生成后续检查使用的 `redesk` 工作进程 |
+| Python 功能检查 | `.venv-linux/bin/python -m unittest tools.check_linux_workspace tools.check_python_environments tools.check_process_limit_rules` | 扫描对照、文件身份、目录监测、环境清理和限额规则 |
+| 长时轨迹检查 | `.venv-linux/bin/python -m tools.check_long_trace` | 长时轨迹解码、采集护栏与导出 |
+| 打包后通信 | `node --experimental-strip-types frontend/tests/sidecar.smoke.ts "src-tauri/binaries/redesk-python-$host_target"` | 打包后二进制的 JSON Lines 请求、事件与任务生命周期 |
 
 ```bash
-target_dir="$(cargo metadata --locked --no-deps --format-version 1 --manifest-path src-tauri/Cargo.toml \
-  | .venv-linux/bin/python -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
-native_worker="$target_dir/debug/redesk"
-host_target="$(rustc -vV | sed -n 's/^host: //p')"
 (
+  set -e
+  npm --prefix frontend run react:check
+  npm --prefix frontend run test:unit
+  REDESK_PYTHON="$PWD/.venv-linux/bin/python" npm --prefix frontend run build:desktop
+
+  cargo check --locked --manifest-path src-tauri/Cargo.toml
+  cargo test --locked --manifest-path src-tauri/Cargo.toml
+  cargo build --locked --manifest-path src-tauri/Cargo.toml
+
+  target_dir="$(cargo metadata --locked --no-deps --format-version 1 --manifest-path src-tauri/Cargo.toml \
+    | .venv-linux/bin/python -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+  native_worker="$target_dir/debug/redesk"
+  host_target="$(rustc -vV | sed -n 's/^host: //p')"
   export REDESK_NATIVE_SCANNER="$native_worker"
-  export REDESK_NATIVE_TRACE="$native_worker"
   export REDESK_NATIVE_MONITOR="$native_worker"
+  export REDESK_NATIVE_TRACE="$native_worker"
+
   .venv-linux/bin/python -m unittest \
     tools.check_linux_workspace tools.check_python_environments tools.check_process_limit_rules
   .venv-linux/bin/python -m tools.check_long_trace
@@ -230,10 +267,8 @@ host_target="$(rustc -vV | sed -n 's/^host: //p')"
 )
 ```
 
-最后运行 `./run.sh`，在「内存监测」查看进程和 PSI，在「目录配额」查看受监控目录和「空间突增时间线」，然后在「进程 I/O 采集」核对会话及导出入口。
-
-## 许可证
+## 许可证与文档声明
 
 - 项目源代码使用 [Apache License 2.0](LICENSE)。
-- 参赛文档（包括本 README）使用 [CC BY-SA 4.0](LICENSE-CC-BY-SA-4.0)。署名信息为 ReDesk 项目与贡献者。
+- 参赛文档（包括本 README）使用 [CC BY-SA 4.0](LICENSE-CC-BY-SA-4.0)。署名为 ReDesk 项目与贡献者。
 - 第三方依赖遵循各自的许可证。
