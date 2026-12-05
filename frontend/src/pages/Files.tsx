@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import type { ColumnDef, OnChangeFn, SortingState } from '@tanstack/react-table'
 import { useLocation, useNavigate, useParams } from 'react-router'
 import { Archive, CheckCircle2, ChevronRight, Info, TriangleAlert, Trash2 } from 'lucide-react'
-import { AiPanel } from '../components/AiPanel'
+import { AiDrawer, AiRowButton } from '../components/AiPanel'
 import { Confirm, ErrorNotice, Pagination, Panel, useDesktop, useOperation } from '../components/ui'
 import type { Calls, FileAi, FileRow, Preview, Workspace } from '../lib/contracts'
 import { formatBytes } from '../lib/format'
@@ -39,7 +39,7 @@ function FileWorkspace({workspace, aiOnly = false, scanPath}: {workspace:Workspa
   const [reportOpen,setReportOpen] = useState(false)
   const [message,setMessage] = useState('')
   const [relative,setRelative] = useState('')
-  const [ai,setAi] = useState<FileAi|null>(null)
+  const [ai,setAi] = useState<{file:FileAi; name:string}|null>(null)
   const [keepRule,setKeepRule] = useState<'oldest'|'newest'|'shallowest'>('shallowest')
   const category = aiOnly ? 'ai' : ''
   const params = {workspace,tool:workspace,scope}
@@ -87,11 +87,11 @@ function FileWorkspace({workspace, aiOnly = false, scanPath}: {workspace:Workspa
         checked={Object.hasOwn(chosen,original.id)} onChange={(event)=>selectRows([original],event.target.checked)}/>},
     {accessorKey:'name',header:'名称',cell:({row:{original}})=><strong className="scan-ellipsis" title={original.name}>{original.name}</strong>},
     {accessorKey:'path',header:'路径',cell:({row:{original}})=><span className="scan-ellipsis scan-muted" title={original.path}>{original.path}</span>},
+    {id:'actions',header:'AI',cell:({row:{original}})=><AiRowButton label="AI 解读文件" target={original.name}
+      onClick={()=>setAi({file:{...params,id:original.id},name:original.name})}/>},
     {accessorKey:'bytes',header:'大小',cell:({row:{original}})=>formatBytes(original.bytes)},
     {accessorKey:'group',header:'类型',cell:({row:{original}})=><span className="scan-ellipsis" title={original.reason}>{groups.data?.find((item)=>item.id===original.group)?.name ?? '—'}</span>},
     {accessorKey:'risk',header:'风险',cell:({row:{original}})=><span className={'scan-tag scan-'+original.risk} title={original.reason}>{risks[original.risk] ?? original.risk}</span>},
-    {id:'actions',header:'操作',cell:({row:{original}})=><button className="scan-icon" aria-label={'AI 解读 '+original.name}
-      type="button" title="AI 解读" onClick={()=>setAi({...params,id:original.id})}><Info size={15}/></button>},
   ]
   const candidates = resultsMatchPath ? groups.data ?? [] : []
   const summaryGroups = activeGroup ? [activeGroup] : candidates
@@ -146,7 +146,7 @@ function FileWorkspace({workspace, aiOnly = false, scanPath}: {workspace:Workspa
       </div>
       <SpaceMatrix matrix={enabled?matrix.data:undefined} scope={scope} changeDirectory={setRelative} running={running}/>
     </section> : <>
-      <div className="scan-results-grid">
+      <div className="scan-results-grid file-results-grid">
         <section className="scan-card scan-results">
           <div className="scan-section-head"><h2>扫描结果</h2><span className="scan-muted">{rows.data?.total.toLocaleString() ?? 0} 项</span></div>
           <div className="scan-filters">
@@ -185,7 +185,7 @@ function FileWorkspace({workspace, aiOnly = false, scanPath}: {workspace:Workspa
             <button disabled={busy||!enabled||activeGroup.risk==='high'} onClick={()=>void openPreview({
               ...filters,groups:[group],scope,keep:workspace==='duplicates'?keepRule:undefined
             })}>预览分组回收</button>
-            <button onClick={()=>setAi({...params,group})}>解读分组</button>
+            <button onClick={()=>setAi({file:{...params,group},name:activeGroup.name})}>解读分组</button>
           </>}
         </aside>
       </div>
@@ -195,7 +195,7 @@ function FileWorkspace({workspace, aiOnly = false, scanPath}: {workspace:Workspa
         <button onClick={()=>navigate('/files/vault')}>应用回收站</button>
       </ResultMetrics>
     </>}
-    {ai && <><button disabled={busy} onClick={()=>void run(async()=>{if(state.ai.busy) await desktop('ai_cancel');setAi(null)})}>关闭解读</button><AiPanel key={'id' in ai?ai.id:ai.group} file={ai}/></>}
+    {ai && <AiDrawer input={{mode:'cleanup',file:ai.file}} title={'AI 解读 · '+ai.name} close={()=>setAi(null)}/>}
     {reportOpen && <Panel title="最近 20 次回收报告">
       <ErrorNotice error={reports.error}/>
       {!reports.data?.length && <p className="muted">暂无报告</p>}

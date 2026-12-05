@@ -60,15 +60,18 @@ export function Confirm({title, children, confirm, close, onConfirm, busy, requi
   </dialog>
 }
 
-export function VirtualRows<T>({rows, render, label, height = 340, rowHeight = 58}: {
-  rows: T[]; render:(row:T)=>ReactNode; label: string; height?:number; rowHeight?:number
+export function VirtualRows<T>({rows, render, label, height = 340, rowHeight = 58, header}: {
+  rows: T[]; render:(row:T)=>ReactNode; label: string; height?:number; rowHeight?:number; header?:ReactNode
 }) {
   const scroll = useRef<HTMLDivElement>(null)
   const virtual = useVirtualizer({count:rows.length, getScrollElement:()=>scroll.current, estimateSize:()=>rowHeight, overscan:6})
-  return <div ref={scroll} className="virtual" style={{height}} aria-label={label}>
-    {!rows.length && <p className="muted">暂无结果</p>}
-    <div style={{height:virtual.getTotalSize(), position:'relative'}}>
-      {virtual.getVirtualItems().map((item) => <div key={item.key} className="virtual-row" style={{height:item.size,transform:'translateY('+item.start+'px)'}}>{render(rows[item.index])}</div>)}
+  return <div className="scroll-frame virtual-frame">
+    {header && <div className="virtual-header">{header}</div>}
+    <div ref={scroll} className="virtual" style={{height}} aria-label={label}>
+      {!rows.length && <p className="muted">暂无结果</p>}
+      <div style={{height:virtual.getTotalSize(), position:'relative'}}>
+        {virtual.getVirtualItems().map((item) => <div key={item.key} className="virtual-row" style={{height:item.size,transform:'translateY('+item.start+'px)'}}>{render(rows[item.index])}</div>)}
+      </div>
     </div>
   </div>
 }

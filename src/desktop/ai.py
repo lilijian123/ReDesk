@@ -16,7 +16,7 @@ def plain_answer(text):
     return text.strip()
 
 
-def structured_answer(text, subject=None, allow_cleanup=False):
+def structured_answer(text, subject=None, allow_cleanup=False, allow_priority=False):
     candidate = re.sub(r'^\s*```(?:json)?\s*|\s*```\s*$', '', text, flags=re.IGNORECASE)
     try:
         reply = json.loads(candidate)
@@ -30,8 +30,10 @@ def structured_answer(text, subject=None, allow_cleanup=False):
         if not isinstance(action, dict):
             continue
         kind = action.get('kind')
-        if (kind in ('limit', 'save_rule') and subject is not None and
-                type(action.get('pid')) is int and action['pid'] == subject[0]):
+        matches_process = subject is not None and type(action.get('pid')) is int and action['pid'] == subject[0]
+        if kind == 'low_priority' and allow_priority and matches_process:
+            actions.append(dict(kind=kind, key=list(subject)))
+        elif kind in ('limit', 'save_rule') and matches_process:
             limits = action.get('limits')
             if not isinstance(limits, dict) or limits.keys() - {
                     'cpu_cores', 'cpu_weight', 'memory_high', 'memory_max', 'device', 'read_bps', 'write_bps'}:
@@ -76,16 +78,16 @@ class AiService:
             self._payload = json.dumps(payload, ensure_ascii=False, allow_nan=False)
             self._state = {'busy': True, 'text': '', 'error': '', 'target': str(target), 'mode': mode, 'request': generation}
         allow_cleanup = mode == 'cleanup' and not summary['read_only'] and summary['scan_complete']
-        threading.Thread(target=self._run, args=(generation, payload, key, subject, allow_cleanup), daemon=True).start()
+        threading.Thread(target=self._run, args=(generation, payload, key, subject, allow_cleanup, summary.get('can_suggest_low_priority', False)), daemon=True).start()
         return self.state()
 
-    def _finish(self, generation, text='', error='', subject=None, allow_cleanup=False):
-        text, actions = structured_answer(text, subject, allow_cleanup)
+    def _finish(self, generation, text='', error='', subject=None, allow_cleanup=False, allow_priority=False):
+        text, actions = structured_answer(text, subject, allow_cleanup, allow_priority)
         with self._lock:
             if not self._closed and generation == self._generation:
                 self._state.update(busy=False, text=text, error=error, actions=actions)
 
-    def _run(self, generation, payload, key, subject, allow_cleanup):
+    def _run(self, generation, payload, key, subject, allow_cleanup, allow_priority):
         response = None
         try:
             request = urllib.request.Request(API_URL, json.dumps(payload, ensure_ascii=False, allow_nan=False).encode('utf-8'),
@@ -106,7 +108,8 @@ class AiService:
                 if not chunk: break
                 data.extend(chunk)
                 if len(data) > 1024*1024: raise ValueError('DeepSeek 回答过大，请重试。')
-            self._finish(generation, parse_response(data, response.status), subject=subject, allow_cleanup=allow_cleanup)
+            self._finish(generation, parse_response(data, response.status), subject=subject, allow_cleanup=allow_cleanup,
+                         allow_priority=allow_priority)
         except urllib.error.HTTPError as error:
             try:
                 try: parse_response(b'', error.code)

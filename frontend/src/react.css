@@ -98,7 +98,16 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible { 
 .residue-confidence[data-confidence=medium] { color:#754408; background:#faebc9; }
 .residue-confidence[data-confidence=low] { color:#4e5362; background:#e6e8ee; }
 .datum { margin-inline-end:.7rem; }.datum strong { color:var(--text); }
-.virtual { overflow:auto;overscroll-behavior:contain;border-block:1px solid var(--line);margin-block:.65rem; }
+.scroll-frame { min-width:0;min-height:0;overflow:hidden;border:1px solid var(--line);border-radius:.45rem; }
+.virtual-frame { margin-block:.65rem; }
+.virtual,.scan-table-scroll { min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable; }
+.virtual-header { overflow:hidden;scrollbar-gutter:stable;background:var(--status); }
+.ai-row-button { display:inline-grid;place-items:center;width:2rem;height:2rem;flex:none; }
+button.ai-row-button { padding:0;color:var(--accent); }
+.ai-drawer-heading { display:flex;align-items:start;justify-content:space-between;gap:.75rem; }
+.ai-drawer-heading h2 { min-width:0;overflow-wrap:anywhere; }
+.ai-drawer-heading button { flex:none; }
+.ai-drawer pre { white-space:pre-wrap;overflow-wrap:anywhere; }
 .virtual-row { position:absolute;top:0;inset-inline:0;display:flex;align-items:center;padding:.35rem .25rem;border-bottom:1px solid var(--line); }
 .virtual-row>div,.virtual-row>button { width:100%;min-width:0; }
 .dialog::backdrop { background:#0009; }
@@ -125,8 +134,10 @@ pre { white-space:pre-wrap;overflow-wrap:anywhere; }
 .window-bar .window-close:hover { background:#a73330;color:#fff; }
 .process-columns { display:grid;grid-template-columns:minmax(0,1fr) 4.6rem 5.6rem;align-items:center;gap:.4rem;text-align:left; }
 .process-columns>:nth-child(n+2) { text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums; }
-.process-head { margin:.85rem .25rem .15rem;padding:0 .65rem;color:var(--muted);font-size:.8rem; }
-.process-head+.virtual { margin-top:0; }
+.process-list-layout { display:grid;grid-template-columns:minmax(0,1fr) 2rem;align-items:center;gap:.4rem; }
+.process-head { padding:.45rem .25rem;color:var(--muted);font-size:.8rem; }
+.process-head>.process-columns { padding-inline:.65rem; }
+.process-head>span { text-align:center; }
 .process-name { display:flex;align-items:center;gap:.55rem;min-width:0; }
 .process-name>span { overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 .process-icon { width:1.15rem;height:1.15rem;object-fit:contain;flex:none; }

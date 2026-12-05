@@ -21,14 +21,24 @@
 .scan-filters { margin:.7rem 0; }
 .scan-filters input { flex:1 1 12rem; }
 .scan-filters select { min-width:0;max-width:14rem; }
-.scan-table-scroll { overflow:auto;min-height:13rem;max-height:53vh;border:1px solid var(--line);border-radius:.45rem; }
+.file-results-grid { grid-template-columns:minmax(0,1fr) clamp(11rem,16vw,14rem); }
+.scan-table-scroll { max-height:53vh; }
+.scan-table-scroll:has(.scan-empty) { min-height:13rem; }
 .scan-table { width:100%;border-collapse:collapse;font-size:.83rem;text-align:left; }
 .scan-table thead { position:sticky;top:0;background:var(--status);z-index:1; }
 .scan-table th,.scan-table td { padding:.49rem .63rem;border-bottom:1px solid var(--line);white-space:nowrap; }
-.scan-table td:has(.scan-ellipsis) { max-width:min(21rem,24vw); }
+.scan-table { table-layout:fixed;min-width:31rem; }
+.scan-table .scan-col-selection { width:2.65rem; }
+.scan-table .scan-col-actions { width:2.6rem;text-align:center;padding-inline:.25rem; }
+.scan-table .scan-col-name { width:19%; }
+.scan-table .scan-col-bytes { width:5.6rem; }
+.scan-table .scan-col-group { width:14%; }
+.scan-table .scan-col-risk { width:5.5rem; }
+.scan-table .scan-col-kind,.scan-table .scan-col-priority,.scan-table .scan-col-modified_at { width:6rem; }
+.scan-table .scan-tag { display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:middle; }
 .scan-table th button { padding:0;border:0;background:transparent;font-weight:inherit;text-align:left;white-space:nowrap; }
 .scan-table tbody tr:hover { background:var(--surface); }
-.scan-table td button { padding:.22rem .4rem; }
+.scan-table td .ai-row-button { padding:0; }
 .scan-list-footer { margin-top:.65rem;flex-wrap:wrap; }
 .scan-empty { min-height:11rem;display:grid;place-items:center;text-align:center;padding:1rem;color:var(--muted); }
 .scan-recommendations { display:grid;align-content:start;gap:.72rem;background:var(--surface); }
@@ -52,4 +62,4 @@
 .scan-matrix { display:flex;flex-wrap:wrap;gap:.5rem; }
 .scan-matrix button { min-height:3.2rem; }
 @media(max-width:1040px) { .scan-results-grid { grid-template-columns:minmax(0,1fr); } }
-@media(max-width:700px) { .scan-summary { position:static; }.scan-table td:has(.scan-ellipsis) { max-width:11rem; } }
+@media(max-width:700px) { .scan-summary { position:static; } }

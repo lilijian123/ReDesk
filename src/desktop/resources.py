@@ -2,6 +2,7 @@
 from dataclasses import asdict, is_dataclass
 import base64
 import math
+import re
 from pathlib import Path
 import threading
 import time
@@ -350,6 +351,53 @@ class ProcessService:
     def summary(self):
         with self._lock:
             return self._summary(), self._report.key
+
+    def ai_context(self, key):
+        key = _key(key)
+        with self._lock:
+            row = next((row for row in self._rows if row.key == key), None)
+            if row is None:
+                raise ValueError('进程不在已采样列表中，请刷新后重选')
+            pressure = _json(self._pressure)
+            report = self._report if (key == self._key and self._sample_at is not None
+                                      and time.monotonic() - self._sample_at <= 3) else None
+
+        if report is None or report.samples < 2:
+            history = AnalysisHistory()
+            sample = lambda: self._native_process.basic(key)[0] if self._native_process else sample_analysis(key)
+            history.add(sample())
+            time.sleep(0.5)
+            report = history.add(sample())
+
+        process = matching_process(key)
+        try:
+            arguments = process.cmdline()
+        except (psutil.AccessDenied, psutil.ZombieProcess):
+            arguments = []
+        # Send the executable name and option names only; arbitrary argument values may be secrets.
+        cmdline = None
+        if arguments:
+            executable = re.split(r'[/\\]', arguments[0])[-1][:128]
+            options = [argument.split('=', 1)[0] for argument in arguments[1:33]
+                       if re.fullmatch(r'--[a-zA-Z][a-zA-Z0-9_-]{0,31}|-[a-zA-Z]', argument.split('=', 1)[0])]
+            cmdline = ' '.join([executable, *options, *(['[…]'] if arguments[1:] else [])])
+        cgroup = None
+        if system.NAME == 'Linux':
+            try:
+                lines = Path(f'/proc/{key[0]}/cgroup').read_text(errors='replace').splitlines()
+                cgroup = next((line[3:1027] for line in lines if line.startswith('0::')), None)
+            except OSError:
+                pass
+        matching_process(key)
+        summary = summarize_report(report, system.NAME, row.name)
+        if row.points:
+            stride = max(1, math.ceil(len(row.points) / 30))
+            points = row.points[:-1:stride] + row.points[-1:]
+            summary['trends']['rss_recent'] = [[round(at - points[0][0], 2), rss] for at, rss in points]
+        summary['process']['cmdline'] = cmdline
+        summary.update(cgroup_v2=cgroup, system_pressure=pressure,
+                       cmdline_scope='仅提供可执行文件名和选项名，参数值已隐藏。')
+        return _json(summary), key
 
     def stop(self, key, force=False, confirmed=False, descendants=False):
         key = _key(key)

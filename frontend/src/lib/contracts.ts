@@ -42,7 +42,7 @@ export type ProcessLimits = {
   cpu_cores?: number | null; cpu_weight?: number | null; memory_high?: number | null; memory_max?: number | null;
   memory_bytes?: number | null; hard_memory?: boolean; device?: string | null; read_bps?: number | null; write_bps?: number | null;
 }
-export type AiAction = {kind:'limit'|'save_rule'; key:Key; limits:ProcessLimits} | {kind:'cleanup'; path:string}
+export type AiAction = {kind:'limit'|'save_rule'; key:Key; limits:ProcessLimits} | {kind:'cleanup'; path:string} | {kind:'low_priority'; key:Key}
 export type LimitRuleMatch = {
   id: string; name: string; dimension: 'exe' | 'name' | 'cmdline'; updated_at: number;
 }
@@ -106,12 +106,13 @@ export type DesktopState = {
   dependencies: {generation: number; busy: boolean; stage?: string; error?: string; errors?: string[]; result?: {residues?: Residues}};
   directories: {generation: number; roots: Root[]; vault: VaultItem[]; growth_latest: string | null};
   control: {capabilities: {available?: boolean; cpu?: boolean; memory?: boolean; io?: boolean; scope?: string; reason?: string; devices?: {id: string; label: string}[]}; managed: {key: Key; active: boolean; rule?: LimitRuleMatch | null}[]; pressure_guard:PressureGuardState|null};
-  ai: {busy: boolean; request?: number; text?: string; error?: string; target?: string; actions?: AiAction[]};
+  ai: {busy: boolean; mode?: Calls['ai'][0]['mode']; request?: number; text?: string; error?: string; target?: string; actions?: AiAction[]};
   demo: {running: boolean; path: string};
 }
 type WorkspaceCall = {workspace: Workspace}
 type Scoped = WorkspaceCall & {tool?: Workspace; scope?: string}
 export type FileAi = Scoped & ({id: string} | {group: string})
+export type AiRequest = {mode:'analyze'|'predict'} | {mode:'cleanup'; file:FileAi} | {mode:'process'; key:Key}
 type FileSelection = {groups?: string[]; recommended?: boolean; keep?: 'oldest'|'newest'|'shallowest'; scope?: string; query?: string; minimum?: number}
 export type Calls = {
   bootstrap: [undefined, Boot]; state: [undefined, DesktopState];
@@ -178,7 +179,7 @@ export type Calls = {
     Omit<Boot, 'platform' | 'home' | 'app_sources'>];
   settings_clear_key: [undefined, Omit<Boot, 'platform' | 'home' | 'app_sources'>];
   cleanup_directory_check: [{path:string}, string];
-  ai: [{mode: 'analyze' | 'predict' | 'cleanup'; file?: FileAi}, DesktopState['ai']];
+  ai: [AiRequest, DesktopState['ai']];
   ai_request: [{request: number}, {messages: {role: string; content: string}[]}];
   ai_cancel: [undefined, DesktopState['ai']];
   demo: [{enabled: boolean}, unknown];

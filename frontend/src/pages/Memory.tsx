@@ -3,7 +3,7 @@ import { queryOptions, useQueries, useQuery } from '@tanstack/react-query'
 import { Cpu } from 'lucide-react'
 import { useLocation, useSearchParams } from 'react-router'
 import { Confirm, DataFields, ErrorNotice, Pagination, Panel, useDesktop, useOperation, VirtualRows } from '../components/ui'
-import { AiPanel } from '../components/AiPanel'
+import { AiDrawer, AiPanel, AiRowButton } from '../components/AiPanel'
 import { desktop } from '../lib/tauri'
 import { formatBytes } from '../lib/format'
 import type { AiAction, Key, Selected } from '../lib/contracts'
@@ -114,7 +114,7 @@ function RuleDrawer({close}: {close:()=>void}) {
   </dialog>
 }
 
-type SuggestedLimit = Exclude<AiAction, {kind:'cleanup'}>
+type SuggestedLimit = Extract<AiAction, {limits:ProcessLimits}>
 
 function Limits({process,recommendation}: {process:Selected; recommendation?:SuggestedLimit}) {
   const {boot,state:{control}} = useDesktop()
@@ -219,6 +219,7 @@ function ProcessDetails({process,recommendation}: {process:Selected; recommendat
 export function MemoryPage() {
   const {boot,state:{memory,control}} = useDesktop()
   const [rulesOpen,setRulesOpen] = useState(false)
+  const [analysis,setAnalysis] = useState<{key:Key; name:string}>()
   const {run,busy,error} = useOperation()
   const [page,setPage] = useState(0)
   const [query,setQuery] = useState('')
@@ -226,7 +227,7 @@ export function MemoryPage() {
   const [tree,setTree] = useState(true)
   const [params] = useSearchParams()
   const location = useLocation()
-  const recommendation = location.state?.recommendation as SuggestedLimit | undefined
+  const recommendation = location.state?.recommendation as Exclude<AiAction,{kind:'cleanup'}> | undefined
   const focus = useRef('')
   const [focused,setFocused] = useState<Key>()
   const pid = Number(params.get('pid')), created = Number(params.get('created'))
@@ -241,6 +242,7 @@ export function MemoryPage() {
   const processes = useQuery({queryKey:['processes',page,query,sort,tree,focused],refetchInterval:1000,
     queryFn:()=>desktop('process_rows',{offset:page*100,limit:100,query,sort,tree,key:focused})})
   const selected = focused && memory.selected?.key.join(':')!==focused.join(':') ? null : memory.selected
+  const suggestion = recommendation?.key.join(':')===selected?.key.join(':') ? recommendation : undefined
   const rows = processes.data?.rows ?? []
   const batches: Key[][] = []
   for (let index=0; index<rows.length; index+=32) batches.push(rows.slice(index,index+32).map((row)=>row.key))
@@ -252,7 +254,8 @@ export function MemoryPage() {
     Object.entries(data?.icons??{}).map(([key,src])=>[key.split(':').map(Number).join(':'),src] as const)))
   return <><h1>内存监测</h1><p className="muted">每秒采样 · 物理内存 {formatBytes(memory.total)} · 可用 {formatBytes(memory.available)} · {memory.process_count} 个进程</p>
     <PressurePanel platform={boot.platform} sample={memory.pressure} guard={control.pressure_guard}
-      reason={control.capabilities.memory ? undefined : control.capabilities.reason} selectedName={selected?.name}/>
+      reason={control.capabilities.memory ? undefined : control.capabilities.reason} selectedName={selected?.name}
+      recommendation={suggestion?.kind==='low_priority'&&selected ? {name:selected.name, id:location.key} : undefined}/>
     {boot.platform==='Linux' && <button onClick={()=>setRulesOpen(true)}>管理限额规则</button>}
     {rulesOpen && <RuleDrawer close={()=>setRulesOpen(false)}/>}
     <div className="columns"><Panel title="进程">
@@ -260,8 +263,10 @@ export function MemoryPage() {
         <select value={sort} onChange={(event)=>{setSort(event.target.value);setPage(0)}} aria-label="进程排序"><option value="rss">RSS</option><option value="pid">PID</option><option value="name">名称</option></select>
         <label><input type="checkbox" checked={tree} onChange={(event)=>{setTree(event.target.checked);setPage(0)}}/> 进程树</label></div>
       <ErrorNotice error={error||processes.error}/>
-      <div className="process-columns process-head" aria-hidden="true"><span>进程名称</span><span>PID</span><span>内存</span></div>
-      <VirtualRows rows={rows} label="进程列表" height={520} rowHeight={48} render={(row)=>
+      <VirtualRows rows={rows} label="进程列表" height={520} rowHeight={48}
+        header={<div className="process-list-layout process-head" aria-hidden="true">
+          <div className="process-columns"><span>进程名称</span><span>PID</span><span>内存</span></div><span>AI</span>
+        </div>} render={(row)=><div className="process-list-layout">
         <button disabled={busy} aria-pressed={row.key[0]===selected?.key[0]&&row.key[1]===selected?.key[1]}
           onClick={()=>void run(async()=>{await desktop('process_select',{key:row.key})})}
           className="process-columns process-row">
@@ -271,8 +276,12 @@ export function MemoryPage() {
             <span>{row.name}</span>
           </span>
           <span>{row.key[0]}</span><span>{formatBytes(row.rss)}</span>
-        </button>}/>
+        </button>
+        <AiRowButton label="AI 分析与预测" target={row.name+' · PID '+row.key[0]} onClick={()=>setAnalysis(row)}/>
+      </div>}/>
       <Pagination result={processes.data} page={page} change={setPage}/>
-    </Panel><div>{selected ? <ProcessDetails key={location.key+selected.key.join(':')} process={selected} recommendation={recommendation?.key.join(':')===selected.key.join(':')?recommendation:undefined}/> : <Panel title="资源明细"><p className="muted">选择一个进程查看资源明细。</p></Panel>}</div></div>
+    </Panel><div>{selected ? <ProcessDetails key={location.key+selected.key.join(':')} process={selected} recommendation={suggestion?.kind==='low_priority'?undefined:suggestion}/> : <Panel title="资源明细"><p className="muted">选择一个进程查看资源明细。</p></Panel>}</div></div>
+    {analysis && <AiDrawer input={{mode:'process',key:analysis.key}} title={'AI 分析与预测 · '+analysis.name+' · PID '+analysis.key[0]}
+      close={()=>setAnalysis(undefined)}/>}
   </>
 }

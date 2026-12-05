@@ -10,11 +10,14 @@ export function pressureLabel(kind:PressureProtection['kind']) {
   return kind==='temporary' ? '护栏临时接管' : '已有受管组收紧'
 }
 
-export function PressurePanel({platform,sample,guard,reason,selectedName}: {
-  platform:string; sample:PressureSample|null; guard:PressureGuardState|null; reason?:string; selectedName?:string;
+export function PressurePanel({platform,sample,guard,reason,selectedName,recommendation}: {
+  platform:string; sample:PressureSample|null; guard:PressureGuardState|null; reason?:string; selectedName?:string; recommendation?:{name:string; id:string};
 }) {
   const {run,busy,error} = useOperation()
   const config = guard?.config
+  const suggestedName = recommendation?.name.toLowerCase()
+  const prefill = suggestedName && config && !config.low_priority.includes(suggestedName) && !config.allowlist.includes(suggestedName)
+    ? recommendation : undefined
   const save = (next:PressureGuardConfig) => void run(async()=>{await desktop('pressure_guard_save',next)})
   function saveForm(event:FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -48,18 +51,19 @@ export function PressurePanel({platform,sample,guard,reason,selectedName}: {
           onChange={(event)=>save({...config,enabled:event.target.checked})}/>OOM 预防护栏</label>
         <p className="muted">按内存 PSI some avg10 触发。I/O PSI 仅用于观察。每次保护一个明确列出的高内存进程。</p>
         {reason && <p className="muted">{reason}</p>}
-        <details>
+        <details key={recommendation?.id} open={prefill ? true : undefined}>
           <summary>护栏策略</summary>
           <form className="row" key={JSON.stringify(config)} onSubmit={saveForm}>
+            {prefill && <p className="muted">AI 建议已填入低优先级名单。请核对进程名，名单会匹配同名进程。</p>}
             <label>触发阈值（%） <input name="threshold" type="number" min=".1" max="100" step=".1"
               defaultValue={config.threshold} required/></label>
             <label>低优先级进程名（按顺序，每行一个） <textarea name="low_priority" rows={3}
-              defaultValue={config.low_priority.join('\n')}/></label>
+              defaultValue={(prefill ? [...config.low_priority,prefill.name] : config.low_priority).join('\n')}/></label>
             <label>白名单进程名（每行一个） <textarea name="allowlist" rows={3}
               defaultValue={config.allowlist.join('\n')}/></label>
             <button disabled={busy}>保存护栏策略</button>
           </form>
-          {selectedName && !config.low_priority.includes(selectedName.toLowerCase()) &&
+          {!prefill && selectedName && !config.low_priority.includes(selectedName.toLowerCase()) &&
             <button disabled={busy} onClick={()=>save({...config,low_priority:[...config.low_priority,selectedName]})}>
               将 {selectedName} 加入低优先级规则
             </button>}

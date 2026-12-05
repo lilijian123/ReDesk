@@ -169,6 +169,25 @@ class DesktopApi:
                 return operations[action](**data)
         if action == 'block_trace':
             return self._processes.block_trace(**data)
+        if action == 'ai' and data.get('mode') == 'process':
+            key, model = self._settings.credentials()
+            if not key:
+                raise ValueError('请先在设置中保存 DeepSeek API Key。')
+            summary, identity = self._processes.ai_context(data['key'])
+            name, pid = summary['process']['name'], identity[0]
+            subject = identity if system.NAME == 'Linux' else None
+            if subject is not None:
+                config = self._settings.pressure_guard()
+                control = self._control.state()
+                match = name.lower()
+                active = (control.get('pressure_guard') or {}).get('active')
+                summary['can_suggest_low_priority'] = match not in config['allowlist'] + config['low_priority']
+                summary['pressure_guard'] = {
+                    'enabled': config['enabled'], 'threshold': config['threshold'],
+                    'low_priority': match in config['low_priority'], 'allowlisted': match in config['allowlist'],
+                    'protecting_target': bool(active and tuple(active['key']) == identity),
+                }
+            return self._ai.ask(summary, 'process', key, model, f'{name} · PID {pid}', subject)
         if action == 'ai':
             with self._lock:
                 mode = data.get('mode', 'analyze')

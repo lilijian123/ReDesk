@@ -50,7 +50,8 @@ export function CleanupTable<T>({rows, columns, sorting, onSortingChange, empty}
 }) {
   const table = useReactTable({data:rows, columns, getCoreRowModel:getCoreRowModel(), manualSorting:true,
     state:{sorting:sorting ?? []}, onSortingChange, enableSortingRemoval:false, enableMultiSort:false})
-  return <div className="scan-table-scroll">
+  return <div className="scroll-frame">
+    <div className="scan-table-scroll">
     <table className="scan-table">
       <thead>{table.getHeaderGroups().map((group)=><tr key={group.id}>{group.headers.map((header)=>{
         const direction = header.column.getIsSorted()
@@ -63,9 +64,10 @@ export function CleanupTable<T>({rows, columns, sorting, onSortingChange, empty}
         </th>
       })}</tr>)}</thead>
       <tbody>{table.getRowModel().rows.map((row)=><tr key={row.id}>{row.getVisibleCells().map((cell)=>
-        <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>)}</tr>)}</tbody>
+        <td key={cell.id} className={'scan-col-' + cell.column.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>)}</tr>)}</tbody>
     </table>
     {!rows.length && <div className="scan-empty">{empty}</div>}
+    </div>
   </div>
 }
 
