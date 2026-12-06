@@ -168,3 +168,12 @@ pre { white-space:pre-wrap;overflow-wrap:anywhere; }
   }
   .process-columns { grid-template-columns:minmax(0,1fr) 3rem 4.4rem;gap:.45rem; }
 }
+
+.pressure-diagnostics { margin-block-start:.65rem; }
+.pressure-group { overflow-wrap:anywhere; }
+.pressure-timeline { list-style:decimal;padding-inline-start:1.3rem; }
+.pressure-comparison-scroll { overflow:auto; }
+.pressure-comparison { width:100%;border-collapse:collapse;font-size:.86rem; }
+.pressure-comparison th,.pressure-comparison td { text-align:right;padding:.45rem .55rem;border-bottom:1px solid var(--line);white-space:nowrap; }
+.pressure-comparison th:first-child { text-align:left; }
+.pressure-comparison thead { background:var(--status); }

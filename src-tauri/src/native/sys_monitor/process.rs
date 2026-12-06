@@ -425,22 +425,8 @@ fn monotonic() -> f64 {
 }
 
 fn pressure(path: &str) -> Option<Value> {
-    let contents = fs::read_to_string(path).ok()?;
-    let mut fields = HashMap::new();
-    for line in contents.lines() {
-        let mut parts = line.split_whitespace();
-        let name = parts.next()?;
-        if matches!(name, "some" | "full") {
-            let value = parts
-                .find_map(|field| field.strip_prefix("avg10="))?
-                .parse::<f64>()
-                .ok()?;
-            if (0.0..=100.0).contains(&value) {
-                fields.insert(name, value);
-            }
-        }
-    }
-    Some(json!({"some": fields.get("some")?, "full": fields.get("full")?}))
+    let sample = super::pressure::read_psi(path)?;
+    Some(json!({"some": sample.some.avg10, "full": sample.full.avg10}))
 }
 
 fn swap() -> Option<Value> {

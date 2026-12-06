@@ -93,9 +93,34 @@ export type PressureGuardConfig = {
 export type PressureProtection = {
   key:Key; name:string; kind:'temporary'|'managed'; high_bytes:number; timestamp:number;
 }
+export type GuardPsi = {some:{avg10:number; total_us:number}; full:{avg10:number; total_us:number}}
+type GuardCounters = {high:number; max:number; oom:number}
+type GuardGroupSample = {events:GuardCounters|null; psi:GuardPsi|null}
+export type GuardEffect = {
+  id:number; key:Key; name:string; group:string; before_high:string; high_bytes:number; trigger_some:number;
+  started_at:number; restored_at:number|null; restore_reason:string|null; restored_high:string|null; first_high_at:number|null;
+  system_start:GuardPsi|null; system_latest:GuardPsi|null; group_start:GuardGroupSample; group_latest:GuardGroupSample;
+  events_delta:GuardCounters|null;
+}
+export type GuardPhase = 'baseline'|'enabled'
+type ForegroundGroup = {key:Key; path:string}
+export type StallMetrics = {some_avg10:number; full_avg10:number; some_stall_us:number; full_stall_us:number}
+type GuardWindow = {
+  started_at:number; duration_seconds:number; foreground:ForegroundGroup|null;
+  system:StallMetrics; foreground_psi:StallMetrics|null; guard_high:number|null;
+}
+export type GuardDiagnostics = {
+  active:GuardEffect|null; history:GuardEffect[];
+  experiment:{
+    seconds:number; recording:{phase:GuardPhase; started_at:number; foreground:ForegroundGroup|null}|null;
+    baseline:GuardWindow|null; enabled:GuardWindow|null;
+    comparison:{system:StallMetrics; foreground:StallMetrics|null}|null; error:string;
+  };
+}
 export type PressureGuardState = {
   config:PressureGuardConfig; active:PressureProtection|null; paused:boolean; message:string;
   events:(PressureProtection & {action:'apply'|'restore'; reason:string})[];
+  diagnostics?:GuardDiagnostics;
 }
 export type DesktopState = {
   memory: {selected: Selected | null; total: number; available: number; percent: number | null; process_count: number; pressure: PressureSample | null};
@@ -129,6 +154,9 @@ export type Calls = {
   process_limit_apply: [ProcessLimits & {key: Key; confirmed: true}, DesktopState['control']];
   pressure_guard_save: [PressureGuardConfig, PressureGuardConfig];
   pressure_guard_restore: [undefined, null];
+  pressure_diagnostics: [undefined, GuardDiagnostics|null];
+  pressure_experiment_start: [{phase:GuardPhase; foreground?:Key}, GuardDiagnostics];
+  pressure_experiment_cancel: [undefined, GuardDiagnostics];
   process_limit_rules: [undefined, LimitRule[]];
   process_limit_rule_save: [LimitRuleDraft, LimitRule];
   process_limit_rule_delete: [{id: string}, null];

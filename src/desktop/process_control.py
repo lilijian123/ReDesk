@@ -123,7 +123,8 @@ class ProcessControl:
                 return
             if (not rules and not any(item['rule'] for item in self._managed.values())
                     and not self._native_pressure['config']['enabled']
-                    and self._native_pressure['active'] is None and not self._native_error):
+                    and self._native_pressure['active'] is None and not self._native_error
+                    and not (self._native_pressure.get('diagnostics') or {}).get('experiment', {}).get('recording')):
                 return
             try:
                 result = self._backend.refresh(rows, rules, sample)
@@ -151,6 +152,24 @@ class ProcessControl:
             if self._pressure_guard is None:
                 raise ValueError('压力护栏仅支持 Linux')
             self._pressure_guard.configure(config)
+
+    def pressure_diagnostics(self):
+        with self._lock:
+            return _json((self._native_pressure or {}).get('diagnostics'))
+
+    def start_pressure_experiment(self, phase, foreground=None):
+        with self._lock:
+            if not self._native:
+                raise ValueError('对照实验需要 Linux 原生监测服务')
+            self._native_pressure = self._backend.start_pressure_experiment(phase, foreground)
+            return self.pressure_diagnostics()
+
+    def cancel_pressure_experiment(self):
+        with self._lock:
+            if not self._native:
+                raise ValueError('对照实验需要 Linux 原生监测服务')
+            self._native_pressure = self._backend.cancel_pressure_experiment()
+            return self.pressure_diagnostics()
 
     def restore_pressure(self):
         with self._lock:

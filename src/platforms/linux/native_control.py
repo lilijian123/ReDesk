@@ -11,6 +11,12 @@ class NativeController:
         return self.worker.call('configure', {'config': config, 'protected': sorted(protected),
                                               'epoch': _clock()[0]})
 
+    def start_pressure_experiment(self, phase, foreground):
+        return self.worker.call('pressure_experiment_start', {'phase': phase, 'foreground': foreground})
+
+    def cancel_pressure_experiment(self):
+        return self.worker.call('pressure_experiment_cancel')
+
     def restore_pressure(self):
         return self.worker.call('restore_pressure')
 

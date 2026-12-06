@@ -272,7 +272,7 @@ export function MemoryPage() {
     Object.entries(data?.icons??{}).map(([key,src])=>[key.split(':').map(Number).join(':'),src] as const)))
   return <><h1>内存监测</h1><p className="muted">每秒采样 · 物理内存 {formatBytes(memory.total)} · 可用 {formatBytes(memory.available)} · {memory.process_count} 个进程</p>
     <PressurePanel platform={boot.platform} sample={memory.pressure} guard={control.pressure_guard}
-      reason={control.capabilities.memory ? undefined : control.capabilities.reason} selectedName={selected?.name}
+      reason={control.capabilities.memory ? undefined : control.capabilities.reason} selectedName={selected?.name} selectedKey={selected?.key}
       recommendation={suggestion?.kind==='low_priority'&&selected ? {name:selected.name, id:location.key} : undefined}/>
     {boot.platform==='Linux' && <button onClick={()=>setRulesOpen(true)}>管理限额规则</button>}
     {rulesOpen && <RuleDrawer close={()=>setRulesOpen(false)}/>}

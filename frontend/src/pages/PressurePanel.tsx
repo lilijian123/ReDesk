@@ -1,6 +1,7 @@
 import { type FormEvent } from 'react'
 import { ErrorNotice, Panel, useOperation } from '../components/ui'
-import type { PressureGuardConfig, PressureGuardState, PressureProtection, PressureSample } from '../lib/contracts'
+import { PressureDiagnostics } from './PressureDiagnostics'
+import type { Key, PressureGuardConfig, PressureGuardState, PressureProtection, PressureSample } from '../lib/contracts'
 import { formatBytes } from '../lib/format'
 import { desktop } from '../lib/tauri'
 
@@ -10,8 +11,8 @@ export function pressureLabel(kind:PressureProtection['kind']) {
   return kind==='temporary' ? '护栏临时接管' : '已有受管组收紧'
 }
 
-export function PressurePanel({platform,sample,guard,reason,selectedName,recommendation}: {
-  platform:string; sample:PressureSample|null; guard:PressureGuardState|null; reason?:string; selectedName?:string; recommendation?:{name:string; id:string};
+export function PressurePanel({platform,sample,guard,reason,selectedName,selectedKey,recommendation}: {
+  platform:string; sample:PressureSample|null; guard:PressureGuardState|null; reason?:string; selectedName?:string; selectedKey?:Key; recommendation?:{name:string; id:string};
 }) {
   const {run,busy,error} = useOperation()
   const config = guard?.config
@@ -81,6 +82,11 @@ export function PressurePanel({platform,sample,guard,reason,selectedName,recomme
             {' · '+(event.action==='restore'?'恢复':'触发')+' · '+event.reason}
           </li>)}
         </ul></details>}
+        <details>
+          <summary>护栏效果诊断</summary>
+          {guard.diagnostics ? <PressureDiagnostics data={guard.diagnostics} guardEnabled={config.enabled}
+            selectedKey={selectedKey} selectedName={selectedName}/> : <p className="muted">诊断需要 Linux 原生监测服务。</p>}
+        </details>
         <ErrorNotice error={error}/>
       </div>}
     </>}

@@ -106,6 +106,34 @@ class LinuxWorkspaceTests(TestCase):
             self.assertEqual(sample['zram']['memory_bytes'], 196608)
             self.assertEqual(sample['zram']['logical_bytes'], 524288)
 
+    @skipUnless(os.environ.get('REDESK_NATIVE_MONITOR') and os.access('/proc/pressure/memory', os.R_OK),
+                '需要 Rust 监测进程和系统 PSI')
+    def test_pressure_diagnostics_crosses_the_python_api(self):
+        from src.desktop.api import DesktopApi
+        from src.desktop.settings import DesktopSettings
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            with patch('src.core.ai.SECRET_ROOT', root):
+                api = DesktopApi(settings=DesktopSettings(root), settings_dir=root)
+                try:
+                    def call(action, payload=None):
+                        result = api.call(action, payload)
+                        self.assertTrue(result['ok'], result)
+                        return result['data']
+
+                    initial = call('pressure_diagnostics')
+                    self.assertIsNone(initial['experiment']['recording'])
+                    self.assertEqual(initial['history'], [])
+                    started = call('pressure_experiment_start', {'phase': 'baseline'})
+                    self.assertEqual(started['experiment']['recording']['phase'], 'baseline')
+                    self.assertEqual(call('state')['control']['pressure_guard']['diagnostics'], started)
+                    stopped = call('pressure_experiment_cancel')
+                    self.assertIsNone(stopped['experiment']['recording'])
+                    self.assertEqual(call('pressure_diagnostics'), stopped)
+                finally:
+                    api.call('shutdown')
+
     def test_pressure_guard_targets_only_opted_in_processes_and_restores(self):
         backend = Mock()
         backend.pressure_allowed.return_value = True

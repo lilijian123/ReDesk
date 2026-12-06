@@ -97,6 +97,7 @@ mod tests {
     }
 }
 
+use super::pressure::{self, Diagnostics, Effect, Foreground, GroupSample, Phase};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -123,7 +124,7 @@ const MANUAL_FILES: [(&str, &str); 4] = [
 ];
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-struct Key(i32, f64);
+pub(super) struct Key(i32, f64);
 
 impl Eq for Key {}
 impl Hash for Key {
@@ -960,6 +961,13 @@ impl Lease {
         }, "high_bytes": self.high_bytes, "timestamp": self.timestamp})
     }
 
+    fn restore_destination(&self) -> &Path {
+        match &self.source {
+            LeaseSource::Managed { .. } => &self.group,
+            LeaseSource::Temporary { path, .. } => path,
+        }
+    }
+
     fn restore(&self) -> Result<&'static str, String> {
         let restore = || -> io::Result<&'static str> {
             if !self.group.exists() {
@@ -1022,6 +1030,7 @@ struct PressureGuard {
     recovered: u8,
     events: VecDeque<Value>,
     message: String,
+    diagnostics: Diagnostics,
 }
 
 impl PressureGuard {
@@ -1034,7 +1043,8 @@ impl PressureGuard {
 
     fn state(&self) -> Value {
         json!({"config": self.config, "active": self.lease.as_ref().map(Lease::event),
-            "paused": self.paused, "events": self.events, "message": self.message})
+            "paused": self.paused, "events": self.events, "message": self.message,
+            "diagnostics": self.diagnostics.state()})
     }
 }
 
@@ -1127,7 +1137,10 @@ fn pressure_high(usage: u64, page_size: u64) -> u64 {
 }
 
 impl ControlMonitor {
-    fn pressure_apply(&mut self, row: &Row) -> Result<Option<Lease>, String> {
+    fn pressure_apply(
+        &mut self,
+        row: &Row,
+    ) -> Result<Option<(Lease, GroupSample, String)>, String> {
         let fd = row.key.verify(self.epoch)?;
         let root = self.root()?;
         let source = membership(row.key.0).map_err(|error| error.to_string())?;
@@ -1168,7 +1181,7 @@ impl ControlMonitor {
             }
             Ok::<(), String>(())
         };
-        let (group, lease_source) = if record.is_some() {
+        let (group, lease_source, baseline, before_high) = if record.is_some() {
             let previous = read(&source, "memory.high").map_err(|error| error.to_string())?;
             if previous
                 .parse::<u64>()
@@ -1177,9 +1190,16 @@ impl ControlMonitor {
                 return Ok(None);
             }
             still_in_group()?;
+            let baseline = GroupSample::read(&source);
             write(&source, "memory.high", &high_bytes.to_string())
                 .map_err(|error| error.to_string())?;
-            (source, LeaseSource::Managed { previous })
+            let before_high = previous.clone();
+            (
+                source,
+                LeaseSource::Managed { previous },
+                baseline,
+                before_high,
+            )
         } else {
             if self.groups.values().any(|group| group.path == source) {
                 return Err("目标属于另一 ReDesk 受管组".into());
@@ -1203,6 +1223,8 @@ impl ControlMonitor {
             let group = self
                 .new_group(parent, row.key.0, true)
                 .map_err(|error| error.to_string())?;
+            let baseline = GroupSample::read(&group);
+            let before_high = read(&group, "memory.high").unwrap_or_else(|_| "max".into());
             let applied = (|| {
                 write(&group, "memory.high", &high_bytes.to_string())
                     .map_err(|error| error.to_string())?;
@@ -1231,16 +1253,19 @@ impl ControlMonitor {
                     device: identity.dev(),
                     inode: identity.ino(),
                 },
+                baseline,
+                before_high,
             )
         };
-        Ok(Some(Lease {
+        let lease = Lease {
             key: row.key,
             name: row.name.clone(),
             group,
             high_bytes,
             timestamp: timestamp(),
             source: lease_source,
-        }))
+        };
+        Ok(Some((lease, baseline, before_high)))
     }
 
     fn configure_pressure(&mut self, config: GuardConfig) -> Result<(), String> {
@@ -1255,6 +1280,11 @@ impl ControlMonitor {
         }
         let changed = self.pressure.config != config;
         self.pressure.config = config;
+        if changed {
+            self.pressure
+                .diagnostics
+                .cancel("护栏开关或策略已修改，窗口已取消");
+        }
         if !self.pressure.config.enabled {
             self.pressure.paused = false;
             self.pressure.recovered = 0;
@@ -1271,9 +1301,13 @@ impl ControlMonitor {
         if manual {
             guard.paused = true;
             guard.recovered = 0;
+            guard.diagnostics.cancel("已手动恢复或覆盖护栏，窗口已取消");
         }
         if let Some(lease) = &guard.lease {
             guard.restore_reason = Some(reason.into());
+            guard
+                .diagnostics
+                .observe_effect(timestamp(), pressure::read_psi(pressure::SYSTEM_PSI));
             let note = match lease.restore() {
                 Ok(note) => note,
                 Err(error) => {
@@ -1285,7 +1319,13 @@ impl ControlMonitor {
             let mut event = lease.event();
             event["action"] = json!("restore");
             event["reason"] = json!(reason);
-            event["timestamp"] = json!(timestamp());
+            let restored_at = timestamp();
+            event["timestamp"] = json!(restored_at);
+            guard.diagnostics.restore(
+                restored_at,
+                &reason,
+                read(lease.restore_destination(), "memory.high").ok(),
+            );
             guard.lease = None;
             guard.restore_reason = None;
             guard.message = reason.into();
@@ -1304,6 +1344,76 @@ impl ControlMonitor {
             self.restore_pressure("进程限额已由用户或持久化规则接管", true)?;
         }
         Ok(())
+    }
+
+    fn foreground(&self, key: Key) -> Result<Foreground, String> {
+        let fd = key.verify(self.epoch)?;
+        let path = membership(key.0).map_err(|error| error.to_string())?;
+        let metadata = path.metadata().map_err(|error| error.to_string())?;
+        ensure_alive(&fd)?;
+        Ok(Foreground {
+            key,
+            path,
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
+
+    fn start_experiment(&mut self, phase: Phase, key: Option<Key>) -> Result<Value, String> {
+        let config = &self.pressure.config;
+        if config.enabled != (phase == Phase::Enabled) {
+            return Err("请先把护栏切换到当前窗口所需的开关状态".into());
+        }
+        if phase == Phase::Enabled {
+            let capabilities = self.capabilities();
+            if !capabilities.memory {
+                return Err(capabilities.reason);
+            }
+            if self.pressure.paused {
+                return Err("请等待护栏退出暂停状态".into());
+            }
+        }
+        if self.pressure.restore_reason.is_some() {
+            return Err("请等待现有限额恢复后再记录".into());
+        }
+        let foreground = match phase {
+            Phase::Baseline => key.map(|key| self.foreground(key)).transpose()?,
+            Phase::Enabled => self
+                .pressure
+                .diagnostics
+                .baseline_foreground()
+                .map(|target| self.foreground(target.key))
+                .transpose()?,
+        };
+        let policy = json!({"threshold":config.threshold, "low_priority":config.low_priority, "allowlist":config.allowlist});
+        let diagnostics = &mut self.pressure.diagnostics;
+        let now = timestamp();
+        if !diagnostics.recording() {
+            diagnostics.observe_effect(now, pressure::read_psi(pressure::SYSTEM_PSI));
+        }
+        diagnostics.start(phase, policy, now, foreground)?;
+        Ok(self.pressure.state())
+    }
+
+    fn sample_diagnostics(&mut self) {
+        if self.pressure.diagnostics.active.is_none() && !self.pressure.diagnostics.recording() {
+            return;
+        }
+        if self
+            .pressure
+            .diagnostics
+            .foreground()
+            .is_some_and(|target| self.foreground(target.key).as_ref().ok() != Some(target))
+        {
+            self.pressure
+                .diagnostics
+                .cancel("所选前台进程已退出或更换 cgroup，窗口已取消");
+        }
+        let system = pressure::read_psi(pressure::SYSTEM_PSI);
+        self.pressure
+            .diagnostics
+            .observe_effect(timestamp(), system);
+        self.pressure.diagnostics.tick(system);
     }
 
     fn update_pressure(&mut self, rows: &[Row], sample: Option<f64>) {
@@ -1378,7 +1488,19 @@ impl ControlMonitor {
             match self.pressure_apply(row) {
                 Ok(None) => {}
                 Err(error) => self.pressure.message = format!("无法保护 {}：{error}", row.name),
-                Ok(Some(lease)) => {
+                Ok(Some((lease, baseline, before_high))) => {
+                    let diagnostics = Effect::with_baseline(
+                        lease.key,
+                        lease.name.clone(),
+                        lease.group.clone(),
+                        before_high,
+                        lease.high_bytes,
+                        lease.timestamp,
+                        pressure,
+                        baseline,
+                        pressure::read_psi(pressure::SYSTEM_PSI),
+                    );
+                    self.pressure.diagnostics.apply(diagnostics);
                     let mut event = lease.event();
                     event["action"] = json!("apply");
                     event["reason"] = json!("内存 PSI 已达到阈值");
@@ -1465,10 +1587,20 @@ pub(super) fn handle(
             };
             if action != "rules" {
                 state.update_pressure(&rows, memory_some);
+                state.sample_diagnostics();
             }
             Ok(json!({"changes": changes, "pressure_guard": state.pressure.state()}))
         }
         "pressure_state" => Ok(state.pressure.state()),
+        "pressure_experiment_start" => {
+            let phase = payload_as(payload["phase"].take())?;
+            let key = payload_as(payload["foreground"].take())?;
+            state.start_experiment(phase, key)
+        }
+        "pressure_experiment_cancel" => {
+            state.pressure.diagnostics.cancel("已取消记录");
+            Ok(state.pressure.state())
+        }
         "restore_pressure" => {
             state.restore_pressure("手动恢复", true)?;
             Ok(state.pressure.state())
