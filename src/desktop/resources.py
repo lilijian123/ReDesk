@@ -3,6 +3,7 @@ from dataclasses import asdict, is_dataclass
 import base64
 import math
 import re
+import shlex
 from pathlib import Path
 import threading
 import time
@@ -283,7 +284,7 @@ class ProcessService:
         else:
             field = 'observed_seconds' if sort == 'seconds' else sort
             rows.sort(key=lambda row: (getattr(row, field) is not None, getattr(row, field) or 0), reverse=True)
-        depths, children = {}, {}
+        ancestors, children = {}, {}
         if tree:
             active = {row.key for row in rows}
             for row in rows:
@@ -291,25 +292,34 @@ class ProcessService:
                 if parent not in active or parent == row.key or parent[1] > row.key[1]: parent = None
                 children.setdefault(parent, []).append(row)
             ordered, visited = [], set()
-            def visit(row, depth, visible=True):
+            def visit(row, lineage=(), visible=True):
                 if row.key in visited: return
                 visited.add(row.key)
                 if visible:
-                    depths[row.key] = depth
+                    ancestors[row.key] = lineage
                     ordered.append(row)
                 show_children = visible and (expand_tree != (row.key in exceptions))
+                child_lineage = lineage + (row.key,) if show_children else ()
                 for child in children.get(row.key, ()):
-                    visit(child, depth + 1, show_children)
+                    visit(child, child_lineage, show_children)
 
-            for row in children.get(None, ()): visit(row, 0)
+            for row in children.get(None, ()): visit(row)
             for row in rows:
-                if row.key not in visited: visit(row, 0)
+                if row.key not in visited: visit(row)
             rows = ordered
         return _json({'total': len(rows), 'rows': [{'id': f'{row.key[0]}:{row.key[1]}',
             'key': row.key, 'name': row.name, 'rss': row.rss, 'delta': row.delta,
-            'seconds': row.observed_seconds, 'depth': depths.get(row.key, 0),
+            'seconds': row.observed_seconds, 'depth': len(ancestors.get(row.key, ())),
+            'ancestor_keys': ancestors.get(row.key, ()),
             'has_children': bool(children.get(row.key)),
             'parent_key': parents.get(row.key)} for row in rows[offset:offset + limit]]})
+
+    def command_line(self, key):
+        try:
+            arguments = matching_process(_key(key)).cmdline()
+        except (psutil.AccessDenied, psutil.ZombieProcess):
+            return None
+        return shlex.join(arguments) if arguments else None
 
     def select(self, key):
         key = _key(key)

@@ -121,6 +121,7 @@ class DesktopApi:
         routes = {
             'matrix_exclusions': self._settings.matrix_exclusions,
             'process_rows': self._processes.rows, 'process_icons': self._processes.icons,
+            'process_command_line': self._processes.command_line,
             'process_stop': self._processes.stop,
             'process_trace': self._processes.trace, 'apps_scan': self._apps.scan,
             'app_rows': self._apps.rows, 'settings_save': self._settings.save,

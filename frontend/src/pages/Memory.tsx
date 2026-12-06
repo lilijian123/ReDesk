@@ -228,6 +228,7 @@ export function MemoryPage() {
   const [expansion,setExpansion] = useState<{open:boolean; exceptions:Key[]}>({open:true,exceptions:[]})
   const treeOptions = tree ? {expand_tree:expansion.open,tree_exceptions:expansion.exceptions} : undefined
   const exceptions = new Set(expansion.exceptions.map((key)=>key.join(':')))
+  const isExpanded = (key:Key) => expansion.open!==exceptions.has(key.join(':'))
   function toggleBranch(key:Key) {
     const id = key.join(':')
     setExpansion((value)=>({...value,exceptions:value.exceptions.some((item)=>item.join(':')===id)
@@ -261,7 +262,11 @@ export function MemoryPage() {
   },[page,processes.data,processes.isPlaceholderData])
   const selected = focused && memory.selected?.key.join(':')!==focused.join(':') ? null : memory.selected
   const suggestion = recommendation?.key.join(':')===selected?.key.join(':') ? recommendation : undefined
-  const rows = processes.data?.rows ?? []
+  const resultRows = processes.data?.rows ?? []
+  const rows = tree ? resultRows.filter((row)=>row.ancestor_keys?.every(isExpanded) ?? true) : resultRows
+  const [hovered,setHovered] = useState<Key>()
+  const commandLine = useQuery({queryKey:['process-command-line',hovered],enabled:!!hovered,
+    queryFn:()=>desktop('process_command_line',{key:hovered!}),staleTime:10000,gcTime:60000,retry:false})
   const batches: Key[][] = []
   for (let index=0; index<rows.length; index+=32) batches.push(rows.slice(index,index+32).map((row)=>row.key))
   const icons = useQueries({queries:batches.map((keys)=>queryOptions({
@@ -276,7 +281,7 @@ export function MemoryPage() {
       recommendation={suggestion?.kind==='low_priority'&&selected ? {name:selected.name, id:location.key} : undefined}/>
     {boot.platform==='Linux' && <button onClick={()=>setRulesOpen(true)}>管理限额规则</button>}
     {rulesOpen && <RuleDrawer close={()=>setRulesOpen(false)}/>}
-    <div className="columns"><Panel title="进程">
+    <div className="columns memory-columns"><Panel title="进程">
       <div className="row"><input value={query} onChange={(event)=>{setQuery(event.target.value);setFocused(undefined);setPage(0)}} placeholder="搜索进程或 PID" aria-label="搜索进程或 PID"/>
         <select value={sort} onChange={(event)=>{setSort(event.target.value);setPage(0)}} aria-label="进程排序"><option value="rss">RSS</option><option value="pid">PID</option><option value="name">名称</option></select>
         <label><input type="checkbox" checked={tree} onChange={(event)=>{setTree(event.target.checked);setPage(0)}}/> 进程树</label>
@@ -291,16 +296,18 @@ export function MemoryPage() {
           <div className="process-columns"><span>进程名称</span><span>PID</span><span>内存</span></div><span>AI</span>
         </div>} render={(row)=>{
           const id = row.key.join(':')
-          const expanded = expansion.open!==exceptions.has(id)
-          const depth = Math.min(row.depth,5)
+          const expanded = isExpanded(row.key)
+          const depth = Math.min(row.depth,4)
+          const command = hovered?.join(':')===id ? commandLine.data : null
           return <div className="process-list-layout process-list-item" style={{'--process-depth':tree ? depth : 0} as CSSProperties}>
             {tree && row.has_children && <button type="button" className="process-toggle" aria-expanded={expanded}
               aria-label={(expanded?'折叠':'展开')+' '+row.name+' · PID '+row.key[0]}
-              onClick={()=>toggleBranch(row.key)}>{expanded?'▾':'▸'}</button>}
+              onClick={(event)=>{event.stopPropagation();toggleBranch(row.key)}}>{expanded?'▾':'▸'}</button>}
             <button disabled={busy} aria-pressed={row.key[0]===selected?.key[0]&&row.key[1]===selected?.key[1]}
               onClick={()=>void run(async()=>{await desktop('process_select',{key:row.key})})}
               className="process-columns process-row">
-              <span className="process-name" title={row.name}>
+              <span className="process-name" title={command ? row.name+'\n'+command : row.name}
+                onMouseEnter={()=>setHovered(row.key)}>
                 {tree && <span className="process-tree-space" aria-hidden="true"/>}
                 {processIcons.get(id) ? <img className="process-icon" src={processIcons.get(id)} alt=""/>
                   : <Cpu className="process-icon process-icon-default" aria-hidden="true"/>}
