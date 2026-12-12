@@ -134,6 +134,7 @@ class FileTrace:
         self._active = False
         self._status = '尚未开启文件读写跟踪；' + _COVERAGE
         self._thread = None
+        self._permission_denied = False
 
     def start(self):
         with self._lock:
@@ -148,7 +149,7 @@ class FileTrace:
         with self._lock:
             return TraceState(self.key, self._active, self._status, tuple(self._events),
                               self._dropped, self._unparsed,
-                              self._thread is None or not self._thread.is_alive())
+                              self._thread is None or not self._thread.is_alive(), self._permission_denied)
 
     def close(self):
         # GUI cancellation never waits for strace to detach. The worker owns cleanup.
@@ -158,9 +159,10 @@ class FileTrace:
                 self._active = False
                 self._status = '已请求停止跟踪器；' + _COVERAGE
 
-    def _set_status(self, status, active=False):
+    def _set_status(self, status, active=False, *, permission_denied=False):
         with self._lock:
             self._active = active and not self._cancel.is_set()
+            self._permission_denied = permission_denied
             self._status = status + '；' + _COVERAGE
 
     def _append(self, event):
@@ -185,6 +187,7 @@ class FileTrace:
         reader = None
         parser = _TraceParser(self.key[0])
         final = '跟踪已停止'
+        denied = False
         try:
             if self.key[0] == os.getpid():
                 self._set_status('不跟踪本工具自身，避免自跟踪反馈')
@@ -245,8 +248,9 @@ class FileTrace:
                                 self._unparsed += 1
                             continue
                         line = os.fsdecode(line)
-                        if line.startswith('strace:'):
+                        if line.startswith(('strace:', executable + ':')):
                             # Diagnostics are bounded; syscall arguments are never retained.
+                            denied |= 'Operation not permitted' in line or 'Permission denied' in line
                             diagnostic = line[:512]
                             continue
                         previous_unparsed = parser.unparsed
@@ -271,8 +275,8 @@ class FileTrace:
                         buffer = b''
                         oversized = True
                 if ended or (tracer.poll() is not None and not ready):
-                    if 'Operation not permitted' in diagnostic or 'Permission denied' in diagnostic:
-                        final = '权限不足，strace 无法附加；未提权或修改 ptrace 设置'
+                    if denied:
+                        final = 'ptrace 权限不足，strace 无法附加。请用同一用户运行并仅授权目标进程接受跟踪，或继续查看目录增量'
                     elif 'No such process' in diagnostic or poller.poll(0):
                         final = '目标进程已退出，跟踪已停止'
                     else:
@@ -286,6 +290,7 @@ class FileTrace:
                 with self._lock:
                     self._unparsed += 1
         except (PermissionError, psutil.AccessDenied):
+            denied = True
             final = '权限不足，无法核对或附加目标进程；未提权或修改 ptrace 设置'
         except (ProcessLookupError, psutil.NoSuchProcess):
             final = '目标进程已退出，跟踪已停止'
@@ -331,4 +336,5 @@ class FileTrace:
                 self._set_status('跟踪器或资源清理未确认，请检查 strace')
             # Preserve a concrete startup failure assigned before an early return.
             elif self._active or tracer is not None or descriptor is not None or self._cancel.is_set():
-                self._set_status('跟踪器已停止' if self._cancel.is_set() else final)
+                cancelled = self._cancel.is_set()
+                self._set_status('跟踪器已停止' if cancelled else final, permission_denied=denied and not cancelled)

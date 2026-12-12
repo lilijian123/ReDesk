@@ -1,5 +1,6 @@
 """有界演示负载，仅向新建且带有标记的临时目录内写入数据。"""
 import argparse
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -13,7 +14,11 @@ MARKER = '.resource-observatory-demo'
 def create_demo_directory(base=None):
     root = Path(tempfile.mkdtemp(prefix='resource-observatory-demo-', dir=base))
     (root / MARKER).write_text('Resource Observatory disposable demo data', encoding='utf-8')
-    (root / '演示缓存.tmp').write_bytes(b'\0' * (8 * 1024 * 1024))
+    cache = root / '演示缓存.tmp'
+    cache.write_bytes(b'\0' * (8 * 1024 * 1024))
+    # 仅将演示缓存标为超过 7 天未修改的临时文件。
+    expired = time.time() - 8 * 86400
+    os.utime(cache, (expired, expired))
     (root / '示例资料.txt').write_text('这是自建的演示资料。文件大小不能用于自动判断是否应该删除。\n', encoding='utf-8')
     (root / '运行日志.log').write_bytes(b'demo started\n')
     return root

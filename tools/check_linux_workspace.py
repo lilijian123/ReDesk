@@ -1,6 +1,7 @@
 """Linux checks for protected scans and the freedesktop Trash workflow."""
 import os
 from pathlib import Path
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
@@ -222,6 +223,28 @@ class LinuxWorkspaceTests(TestCase):
         self.assertEqual(actions[0]['limits']['memory_high'], 1024)
         self.assertEqual(structured_answer('普通诊断文本'), ('普通诊断文本', []))
 
+    def test_absolute_strace_permission_diagnostic(self):
+        import psutil
+        from src.platforms import system
+        from src.platforms.linux.process_trace import FileTrace
+
+        with TemporaryDirectory() as base, subprocess.Popen(['sleep', '10']) as target:
+            try:
+                tracer = Path(base) / 'strace'
+                tracer.write_text('#!/bin/sh\necho "$0: attach: ptrace(PTRACE_SEIZE): Operation not permitted" >&2\nexit 1\n')
+                tracer.chmod(0o700)
+                trace = FileTrace((target.pid, system.process_created(psutil.Process(target.pid))))
+                with patch('shutil.which', return_value=str(tracer)):
+                    trace.start()
+                    trace._thread.join(5)
+                state = trace.snapshot()
+                self.assertTrue(state.permission_denied)
+                self.assertIn('ptrace 权限不足', state.status)
+                self.assertFalse(state.active)
+                self.assertEqual(state.unparsed, 0)
+            finally:
+                target.terminate()
+
     def test_quota_ranks_distinct_recent_write_paths_by_process_identity(self):
         with TemporaryDirectory() as base:
             folder = Path(base) / 'watched'
@@ -297,6 +320,17 @@ class LinuxWorkspaceTests(TestCase):
             self.assertEqual((item.category, item.risk), ('ai', 'high'))
             self.assertIn('外部存储', item.reason)
 
+    def test_model_weights_are_read_only_outside_cache_directories(self):
+        with TemporaryDirectory() as base:
+            root = Path(base)
+            weights = {'local.GGUF', 'model.pt', 'pytorch_model-00001-of-00002.bin', 'adapter_model.bin'}
+            for name in weights | {'firmware.bin', 'notes.pt'}:
+                (root / name).write_bytes(b'fixture')
+            result = classify_cleanup(scan_directory(root))
+            self.assertEqual({name for name, item in result.by_file.items() if item.category == 'ai'}, weights)
+            self.assertFalse(result.recommended_records())
+            self.assertEqual({row.relative for row in result.readonly_records()}, weights | {'notes.pt'})
+
     def test_system_scan_is_read_only_and_virtual_paths_are_rejected(self):
         with self.assertRaisesRegex(ValueError, '虚拟文件系统'):
             scan_directory('/proc')
@@ -331,6 +365,34 @@ class LinuxWorkspaceTests(TestCase):
                 self.assertEqual(plan['files'][0]['path'], str(older))
             finally:
                 service.shutdown()
+
+    @skipUnless(os.environ.get('REDESK_NATIVE_TRACE'), '需要已构建的 Rust 追踪工作进程')
+    @skipUnless(Path('/usr/bin/blkparse').is_file(), '需要 blkparse')
+    def test_short_capture_rewinds_descriptor_for_both_decoders(self):
+        import psutil
+        from src.platforms import system
+        from src.platforms.linux import block_trace, native_trace
+        from tools.check_long_trace import record
+
+        process = psutil.Process()
+        key = (process.pid, system.process_created(process))
+        # More than one read buffer, with BLK_TC_READ plus ISSUE / COMPLETE.
+        raw = b''.join(record(i * 1000 + stage, i * 8, 1 | flag, 8 << 20, stage=stage, pid=process.pid)
+                       for i in range(128) for stage, flag in ((7, 1 << 6), (8, 1 << 7)))
+        with TemporaryDirectory() as base:
+            path = Path(base) / 'capture'
+            path.write_bytes(raw)
+            trace = block_trace.BlockTrace(key, pid_devices=True, device_paths=[str(path)])
+            with patch.object(block_trace, '_disk_node', return_value='/dev/sda'), \
+                    patch.object(block_trace, 'subprocess', wraps=subprocess) as collector:
+                collector.PIPE, collector.DEVNULL = subprocess.PIPE, subprocess.DEVNULL
+                collector.Popen.side_effect = lambda _, **kw: subprocess.Popen(['cat', path], **kw)
+                trace._device_capture()
+            self.assertEqual(trace.queue_depth['8:0']['matched'], 128)
+            self.assertFalse(trace.partial)
+            self.assertEqual(len(trace.rows), 128)
+            text = native_trace.run(native_trace.command('short_mqsim'), rows=trace.rows, header={'device': '8:0'})
+            self.assertEqual(text, mqsim_text(trace.rows, '8:0'))
 
     def test_block_issue_filter_and_shared_device_clock(self):
         rows, lost = parse_blktrace([

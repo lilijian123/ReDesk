@@ -4,6 +4,7 @@ import os
 import ntpath
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import posixpath
+import re
 import time
 
 import psutil
@@ -198,9 +199,18 @@ def classify_cleanup(snapshot, *, platform=None, environ=None, home=None, now=No
         if not matched and protected_cleanup_path(record.path):
             matched = ('system-path', 'protected', '系统管理路径', 'high',
                        '仅供查看；软件包文件由系统包管理器处理。', 'all', ())
-        if not matched and path[-1].casefold().endswith(('.safetensors', '.ckpt', '.pt', '.pth', '.onnx')):
+        basename = path[-1].casefold()
+        weight = basename.endswith(('.gguf', '.safetensors', '.ckpt', '.pth', '.onnx'))
+        if basename.endswith(('.bin', '.pt')):
+            stem = basename.rsplit('.', 1)[0]
+            weight = (path[-2].casefold() in ('models', 'weights', 'checkpoints')
+                      or re.fullmatch(r'(?:pytorch_model|adapter_model|model|weights|checkpoint)(?:-\d+-of-\d+)?', stem) is not None)
+        if not matched and weight:
             matched = ('ai-weights', 'ai', 'AI 模型权重', 'high',
                        '核对引用路径后可迁移至外部存储，并更新加载配置。', 'all', ())
+        elif not matched and basename.endswith('.pt'):
+            matched = ('pt-review', 'protected', '待核对的 PT 文件', 'high',
+                       '可能是模型文件，请先确认用途和引用路径。', 'all', ())
         if protected_only and not matched:
             continue
         for length in range(len(path) - 1, 0, -1):
@@ -238,7 +248,6 @@ def classify_cleanup(snapshot, *, platform=None, environ=None, home=None, now=No
         if not matched:
             continue
         key, category, name, risk, reason, mode, owners = matched
-        basename = path[-1].casefold()
         document_types = ('.txt', '.md', '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.odt', '.csv', '.jpg', '.png', '.mp4', '.mp3')
         source_types = ('.py', '.pyi', '.c', '.h', '.cpp', '.hpp', '.rs', '.go', '.java', '.js', '.ts', '.tsx', '.jsx', '.json', '.yaml', '.yml', '.toml', '.xml', '.ini', '.cfg')
         if risk != 'high' and (any(value in environment_dirs for value in path)

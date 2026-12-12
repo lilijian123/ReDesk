@@ -37,7 +37,8 @@ function GrowthTimeline({events, monitored, busy, preview}: {
 type Plan = {kind:'recycle'; value:VaultPreview} | {kind:'restore'|'purge'; value:VaultItem}
 
 export function DirectoryPanel({mode}: {mode:'quota'|'vault'}) {
-  const {state:{directories}} = useDesktop()
+  const {state:{directories,memory}} = useDesktop()
+  const selected = memory.selected
   const {run,busy,error} = useOperation()
   const [view,setView] = useState<'quota'|'growth'>('quota')
   const [draft,setDraft] = useState('')
@@ -93,6 +94,10 @@ export function DirectoryPanel({mode}: {mode:'quota'|'vault'}) {
           setRootId(value.id);setDraft('');setPage(0);setPaths([])
         })}>添加监测</button>
       </div>
+      {selected?.trace?.permission_denied && <p className="warning" role="status">
+        ptrace 权限不足，无法跟踪 {selected.name}（PID {selected.key[0]}）的写入路径。
+        请确认进程属于当前用户，仅让目标进程授权跟踪后在内存监测中重试。目录用量和空间突增仍会记录。
+      </p>}
       {directories.roots.map((item)=><div key={item.id} className="row quota-writers">
         <strong>{item.path}</strong>
         {item.over_bytes>0 && <span className="warning">超限 {formatBytes(item.over_bytes)}</span>}
@@ -101,7 +106,8 @@ export function DirectoryPanel({mode}: {mode:'quota'|'vault'}) {
           to={'/memory?pid='+writer.key[0]+'&created='+writer.key[1]}
           title={'最后写入 '+new Date(writer.last_write_at*1000).toLocaleString()}>
           {writer.name} · PID {writer.key[0]} · {writer.path_count} 条路径
-        </Link>) : <span className="muted">暂无已追踪写入</span>}
+        </Link>) : <span className="muted">{selected?.trace?.permission_denied ? '写入者信息不完整' :
+          selected?.trace?.active ? '近 60 秒未追踪到写入' : '暂无写入记录，可在内存监测中开启文件跟踪'}</span>}
       </div>)}
       {root && <>
         <div className="row">

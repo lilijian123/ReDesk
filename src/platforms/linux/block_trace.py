@@ -373,8 +373,8 @@ class BlockTrace:
                 end_births = _thread_births(target.pid)
                 tids = {tid for tid, birth in births.items() if end_births.get(tid) == birth}
                 self.attributed_threads = len(tids)
-            data.seek(0)
-            if not data.read(1):
+            # A buffered read can move the descriptor inherited by Rust past the first record.
+            if not data.tell():
                 self.partial = self.dropped > 0
                 self.status = '采集已丢失事件，无法导出' if self.partial else '本次未观测到磁盘读写'
                 return

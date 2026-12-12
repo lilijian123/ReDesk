@@ -52,7 +52,7 @@ export type LimitRuleDraft = Omit<LimitRule, 'id' | 'updated_at'> & {id?: string
 export type Selected = {
   key: Key; name: string; rss: number | null; details?: Fields | null;
   report?: {metrics: Record<string, number | null>; curves: Record<string, Point[]>; threads: Fields[]; open_files: Fields[]; mappings: Fields[]; findings?: Fields[]} | null;
-  trace?: {active: boolean; status?: string; events: Fields[]}; block_trace?: BlockState | null; message?: string
+  trace?: {active: boolean; status?: string; permission_denied?: boolean; events: Fields[]}; block_trace?: BlockState | null; message?: string
 }
 export type FileState = {generation: number; busy: boolean; roots: string[]; status: string; errors: string[]; metrics?: {files:number; bytes:number; completed:boolean; targets:number}; progress?: {done:number; total:number; stage:string; skipped?:number}; duplicates: {busy: boolean; job: number; complete: boolean; message?: string; done?:number; total?:number; stage?:string}}
 export type FileRow = {id: string; name: string; path: string; bytes: number; risk: string; readonly: boolean; reason: string; group: string; category?:string}

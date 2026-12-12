@@ -456,7 +456,7 @@ class ProcessService:
             return None
         state = self._trace.snapshot()
         result = _json({name: getattr(state, name) for name in
-                       ('key', 'active', 'status', 'dropped', 'unparsed', 'finished')})
+                       ('key', 'active', 'status', 'dropped', 'unparsed', 'finished', 'permission_denied')})
         result['events'] = _json(state.events[-200:])
         return result
 

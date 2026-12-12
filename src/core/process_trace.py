@@ -23,6 +23,7 @@ class TraceState:
     dropped: int = 0
     unparsed: int = 0
     finished: bool = True
+    permission_denied: bool = False
 
 
 class FileTrace:

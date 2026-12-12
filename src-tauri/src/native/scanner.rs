@@ -43,3 +43,51 @@ pub(crate) fn run(operation: &str, request: &Path, result: &Path) -> Result<(), 
     };
     write_line(&mut stdout, reply)
 }
+
+#[test]
+fn ordinary_gguf_is_read_only_in_cleanup() {
+    use std::{env, fs, process::Command};
+
+    let root = env::temp_dir().join(format!("redesk-gguf-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("local.gguf"), b"GGUF").unwrap();
+    let snapshot = walk::scan(
+        json!({"root": root, "minimum": 0, "exclusions": [], "virtual_paths": []}),
+        |_| Ok(()),
+    )
+    .unwrap();
+    // Exercise the same metadata contract and shared classifier as the desktop scanner.
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let local = repo.join(".venv-linux/bin/python");
+    let python = env::var_os("REDESK_PYTHON").unwrap_or_else(|| {
+        if local.is_file() {
+            local.into_os_string()
+        } else {
+            "python3".into()
+        }
+    });
+    let status = Command::new(python)
+        .current_dir(repo)
+        .arg("-c")
+        .arg(
+            r#"
+import json, sys
+from pathlib import Path
+from types import SimpleNamespace
+from src.core.cleanup import classify_cleanup
+from src.core.files import FileRecord
+root = Path(sys.argv[1])
+files = {row[0]: FileRecord(root, *row) for row in json.loads(sys.argv[2])}
+result = classify_cleanup(SimpleNamespace(root=root, files=files))
+assert result.by_file['local.gguf'].category == 'ai'
+assert result.readonly_records() == [files['local.gguf']]
+assert not result.recommended_records()
+"#,
+        )
+        .arg(&root)
+        .arg(snapshot["files"].to_string())
+        .status()
+        .unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert!(status.success());
+}

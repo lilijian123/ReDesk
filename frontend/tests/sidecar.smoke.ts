@@ -252,6 +252,8 @@ try {
   assert.equal(demo.running,true)
   await sleep(2500)
   assert.match(await readFile(join(demo.path,'运行日志.log'),'utf8'),/demo data/)
+  const suggested = await data('cleanup_preview',{ids:{recommended:true}})
+  assert.deepEqual(suggested.files,[{path:join(demo.path,'演示缓存.tmp'),bytes:8*1024**2}])
   await data('demo',{enabled:false})
   assert.equal((await data('state')).demo.running,false)
   assert.equal(receivedStatePush,true,'Sidecar emits unsolicited progress snapshots')
