@@ -109,7 +109,8 @@ class DesktopApi:
                 return operation(**data)
         file_routes = {'scan': 'scan', 'scan_cancel': 'cancel', 'file_groups': 'groups', 'file_rows': 'rows',
                        'duplicates': 'duplicates', 'duplicates_cancel': 'cancel_duplicates', 'matrix': 'matrix',
-                       'cleanup_preview': 'preview', 'cleanup_execute': 'execute', 'reports': 'reports'}
+                       'cleanup_preview': 'preview', '_cleanup_preview_native': 'preview',
+                       'cleanup_execute': 'execute', 'reports': 'reports'}
         if action in file_routes:
             arguments = dict(data)
             workspace = arguments.pop('workspace', 'cleanup')
@@ -117,6 +118,8 @@ class DesktopApi:
                 raise ValueError('未知的文件工具')
             if action == 'scan' and workspace == 'matrix':
                 arguments['exclude_paths'] = self._settings.matrix_exclusions()
+            if file_routes[action] == 'preview':
+                arguments['native_estimate'] = action == '_cleanup_preview_native' and system.NAME == 'Linux'
             return getattr(self._file_workspaces[workspace], file_routes[action])(**arguments)
         if action in ('matrix_vault_preview', 'matrix_exclude'):
             path = self._file_workspaces['matrix'].matrix_target(**data)

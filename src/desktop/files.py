@@ -561,7 +561,7 @@ class FileService:
         chosen.update((key, None) for key in explicit if key not in excluded)
         return list(chosen)
 
-    def preview(self, ids, tool='cleanup'):
+    def preview(self, ids, tool='cleanup', *, native_estimate=False):
         with self._lock:
             self._available()
             if self._busy:
@@ -596,9 +596,14 @@ class FileService:
                 # 仅保留最近一次确认清单，避免长期保留旧文件身份快照。
                 self._previews = {token: (generation, plan, medium)}
                 distinct = dict.fromkeys((name, risk, reason) for _, name, risk, reason in notes)
-                return dict(token=token, count=len(plan.records), bytes=sum(record.size for record in plan.records),
-                            medium=medium, notes=[dict(name=name, risk=risk, reason=reason) for name, risk, reason in distinct],
-                            files=[dict(path=str(record.path), bytes=record.size) for record in plan.records[:100]])
+                result = dict(token=token, count=len(plan.records), bytes=sum(record.size for record in plan.records),
+                              medium=medium, notes=[dict(name=name, risk=risk, reason=reason) for name, risk, reason in distinct],
+                              files=[dict(path=str(record.path), bytes=record.size) for record in plan.records[:100]])
+                if native_estimate:
+                    result['_estimate_inputs'] = [dict(path=str(record.path), device=record.device, inode=record.inode,
+                                                       bytes=record.size, changed_ns=record.ctime_ns)
+                                                  for record in plan.records[:4096]]
+                return result
         finally:
             with self._lock:
                 self._operation = dict(busy=False, message='清理仅移入回收站，同盘回收通常不会立即释放空间。')

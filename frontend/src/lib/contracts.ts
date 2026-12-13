@@ -57,7 +57,11 @@ export type Selected = {
 export type FileState = {generation: number; busy: boolean; roots: string[]; status: string; errors: string[]; metrics?: {files:number; bytes:number; completed:boolean; targets:number}; progress?: {done:number; total:number; stage:string; skipped?:number}; duplicates: {busy: boolean; job: number; complete: boolean; message?: string; done?:number; total?:number; stage?:string}}
 export type FileRow = {id: string; name: string; path: string; bytes: number; risk: string; readonly: boolean; reason: string; group: string; category?:string}
 export type Group = {id: string; name: string; count: number; bytes: number; risk: string; reason: string; category?: string; recommended?: boolean; keep_one: boolean; keep_suggestions?: {oldest:string; newest:string; shallowest:string}}
-export type Preview = {token: string; count: number; bytes: number; medium: boolean; files: {path: string; bytes: number}[]; notes: {name: string; risk: string; reason: string}[]}
+export type ReclaimEstimate = {
+  allocated_bytes:number; possible_reclaim_bytes:number; remaining_links_bytes:number
+  uncertain_bytes:number; unverified_paths:number; truncated:boolean
+}
+export type Preview = {token: string; count: number; bytes: number; medium: boolean; files: {path: string; bytes: number}[]; notes: {name: string; risk: string; reason: string}[]; space_estimate?:ReclaimEstimate}
 export type Receipt = {timestamp: number; success: number; skipped: number; failed: number; message: string; bytes: number; results: {path: string; state: string; message: string}[]}
 export type VaultItem = {id: string; original: string; bytes: number; status: string; source: string}
 export type QuotaWriter = {key: Key; name: string; path_count: number; last_write_at: number}

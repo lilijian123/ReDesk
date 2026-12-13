@@ -129,7 +129,12 @@ try {
   }
   const files = await data('file_rows',{workspace:'cleanup'})
   assert.equal(files.rows.length,1, JSON.stringify(await data('state')))
+  const inputs = await data('_cleanup_preview_native',{workspace:'cleanup',tool:'cleanup',ids:[files.rows[0].id]})
+  assert.equal(inputs._estimate_inputs.length,1)
+  assert.equal(inputs._estimate_inputs[0].path,path)
+  assert.ok(inputs._estimate_inputs[0].inode>0)
   const preview = await data('cleanup_preview',{workspace:'cleanup',tool:'cleanup',ids:[files.rows[0].id]})
+  assert.equal(preview._estimate_inputs,undefined)
   assert.equal(preview.files[0].path,path)
   await writeFile(path,'file changed after preview and should stay in place')
   const report = await data('cleanup_execute',{workspace:'cleanup',token:preview.token,confirm_medium:true})

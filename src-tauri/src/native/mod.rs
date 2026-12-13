@@ -1,3 +1,4 @@
+mod reclaim;
 mod scanner;
 mod unlinked;
 mod sys_monitor;
@@ -14,6 +15,7 @@ pub(super) use trace::run as run_trace_worker;
 
 pub(super) enum Route {
     Unlinked,
+    CleanupPreview,
     FioProfile,
     FioText,
     Files(&'static str),
@@ -23,6 +25,7 @@ pub(super) enum Route {
 pub(super) fn route(action: &str) -> Option<Route> {
     match action {
         "unlinked_files" => Some(Route::Unlinked),
+        "cleanup_preview" => Some(Route::CleanupPreview),
         "long_trace_fio_profile" => Some(Route::FioProfile),
         "long_trace_fio_text" => Some(Route::FioText),
         "scan" => Some(Route::Files("scan")),
@@ -48,6 +51,14 @@ impl Route {
     pub(super) async fn call(self, sidecar: &Sidecar, payload: Value) -> Result<Value, String> {
         let valid = match self {
             Self::Unlinked => return invoke(unlinked::report, payload).await,
+            Self::CleanupPreview => {
+                let mut preview = sidecar.request("_cleanup_preview_native", payload).await?;
+                return if preview["ok"] == true {
+                    invoke(reclaim::decorate, preview["data"].take()).await
+                } else {
+                    Ok(preview)
+                };
+            }
             Self::FioProfile => payload.get("directory").is_none(),
             Self::FioText => payload["directory"].is_string(),
             // Python owns the workspace and starts the native scanner with its current snapshot.

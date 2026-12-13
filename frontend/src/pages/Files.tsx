@@ -4,6 +4,7 @@ import type { ColumnDef, OnChangeFn, SortingState } from '@tanstack/react-table'
 import { useLocation, useNavigate, useParams } from 'react-router'
 import { Archive, CheckCircle2, ChevronRight, Info, TriangleAlert, Trash2 } from 'lucide-react'
 import { AiDrawer, AiRowButton } from '../components/AiPanel'
+import { SpaceEstimate } from '../components/SpaceEstimate'
 import { Confirm, ErrorNotice, Pagination, Panel, useDesktop, useOperation } from '../components/ui'
 import type { Calls, FileAi, FileRow, Preview, Workspace } from '../lib/contracts'
 import { formatBytes } from '../lib/format'
@@ -209,7 +210,8 @@ function FileWorkspace({workspace, aiOnly = false, scanPath}: {workspace:Workspa
       const report=await desktop('cleanup_execute',{workspace,token:preview.token,confirm_medium:preview.medium})
       setMessage(report.message);setPreview(null);resetResults()
     })}>
-      <p>同分区回收通常不会立即释放空间。</p>
+      {preview.space_estimate ? <SpaceEstimate logical={preview.bytes} estimate={preview.space_estimate}/> :
+        <p>同分区回收通常不会立即释放空间。</p>}
       <p>{preview.count} 项 · {formatBytes(preview.bytes)}{preview.medium?' · 包含中风险文件，请单独确认':''}</p>
       <ul className="confirm-list">{preview.files.map((item)=><li key={item.path}>{item.path}</li>)}</ul>
       {preview.files.length<preview.count && <p>此处显示前 {preview.files.length} 项。</p>}
