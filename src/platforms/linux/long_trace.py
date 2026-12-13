@@ -17,7 +17,7 @@ from uuid import uuid4
 
 import psutil
 
-from ...core.processes import matching_process
+from .identity import _clock, process_start_ticks
 from . import native_trace
 from .long_trace_records import (NativeRecords, export_mqsim, extract_fio_profile,
                                  fio_directory, ingest_export as _ingest_export, render_fio)
@@ -89,6 +89,24 @@ def _output_directory(path):
     return destination
 
 
+def capture_target(pid, created):
+    if type(pid) is not int or not 0 < pid <= 2**31 - 1:
+        raise ValueError('请输入有效的 PID')
+    changed = '进程已退出或 PID 已被复用，请重新选择'
+    try:
+        process = psutil.Process(pid)
+        ticks = process_start_ticks(pid)
+        if process.status() == psutil.STATUS_ZOMBIE:
+            raise ValueError(changed)
+    except psutil.NoSuchProcess:
+        raise ValueError(changed) from None
+    epoch, frequency = _clock()
+    current = epoch + ticks / frequency
+    if created is not None and created != current:
+        raise ValueError(changed)
+    return process, current, ticks
+
+
 class LongTraceService:
     def __init__(self, settings_dir=None):
         config = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config'))
@@ -137,8 +155,9 @@ class LongTraceService:
     def start(self, pid, created, devices, directory, options, *, minimum_free_bytes=None):
         from fcntl import LOCK_EX, flock
 
+        ticks = None
         if pid is not None:
-            matching_process((pid, created))
+            _, created, ticks = capture_target(pid, created)
         elif created is not None:
             raise ValueError('未选择进程时不应提供创建时间')
         if not isinstance(options, dict) or options.keys() - _DEFAULT_OPTIONS.keys():
@@ -193,7 +212,7 @@ class LongTraceService:
             now = time.time()
             state = {
                 'id': identifier, 'pid': pid, 'created': created, 'devices': list(device_numbers),
-                '_device_numbers': device_numbers, 'directory': str(directory),
+                '_start_ticks': ticks, '_device_numbers': device_numbers, 'directory': str(directory),
                 'raw_path': str(directory / 'capture.blktrace'), 'options': options, 'status': 'starting',
                 'started_at': now, 'ended_at': None, 'reason': None, 'target_alive': pid is not None or None,
                 'bytes_written': 0, **dict.fromkeys(_METRICS, 0), 'dropped': None, 'free_bytes': free,
@@ -310,8 +329,10 @@ def _capture(path, state):
     if state['pid'] is not None:
         if not hasattr(os, 'pidfd_open'):
             raise ValueError('按 PID 采集需要内核支持 pidfd')
-        matching_process((state['pid'], state['created']))
-        descriptor = os.pidfd_open(state['pid'])
+        try:
+            descriptor = os.pidfd_open(state['pid'])
+        except ProcessLookupError:
+            raise ValueError('目标进程已退出，请重新选择') from None
         target.register(descriptor)
     device_stats = {number: (node, state['device_stats'][node]) for node, number in state['_device_numbers'].items()}
     def preview(finished=False):
@@ -332,7 +353,9 @@ def _capture(path, state):
     stopping = None
     try:
         if descriptor is not None:
-            matching_process((state['pid'], state['created']))
+            # 独立 Worker 的开机时间原点可能变化，直接核对 /proc/<pid>/stat 启动计数。
+            if target.poll(0) or process_start_ticks(state['pid']) != state['_start_ticks']:
+                raise ValueError('进程已退出或 PID 已被复用，请重新选择')
         transport = (subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
                      if command else nullcontext())
         with transport as native, Path(state['raw_path']).open('xb') as output, log_path.open('w+b') as errors:

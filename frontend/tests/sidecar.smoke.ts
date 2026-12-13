@@ -242,6 +242,13 @@ try {
     if (!targetKey) await sleep(100)
   }
   assert.ok(targetKey, 'test process appeared in the sampler')
+  await data('long_trace_devices',{key:targetKey})
+  const capture = {pid, devices:[], directory:root, options:{}}
+  // 空设备列表让请求在身份校验后停止，不会启动整盘采集。
+  for (const payload of [capture, {...capture,created:null}, {...capture,created:targetKey[1]}]) {
+    assert.match((await call('long_trace_start',payload)).error,/请选择要采集的块设备/)
+  }
+  assert.match((await call('long_trace_start',{...capture,created:targetKey[1]+1})).error,/PID 已被复用/)
   assert.equal((await call('process_select',{key:[pid,targetKey[1]+60]})).ok,false)
   await data('process_select',{key:targetKey})
   assert.equal((await call('process_stop',{key:targetKey,confirmed:false})).ok,false)

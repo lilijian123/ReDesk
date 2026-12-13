@@ -12,15 +12,15 @@ def _clock():
     return psutil.boot_time(), os.sysconf('SC_CLK_TCK')
 
 
-def process_created(process):
-    path = Path(psutil.PROCFS_PATH) / str(process.pid) / 'stat'
+def process_start_ticks(pid):
+    path = Path(psutil.PROCFS_PATH) / str(pid) / 'stat'
     try:
         with path.open('rb') as stream:
             data = stream.read(16385)
     except PermissionError as error:
-        raise psutil.AccessDenied(process.pid) from error
+        raise psutil.AccessDenied(pid) from error
     except FileNotFoundError as error:
-        raise psutil.NoSuchProcess(process.pid) from error
+        raise psutil.NoSuchProcess(pid) from error
     if len(data) > 16384:
         raise ValueError('进程身份数据超过读取上限')
     fields = data.rsplit(b')', 1)[-1].split()
@@ -29,5 +29,10 @@ def process_created(process):
     ticks = int(fields[19])
     if ticks < 0:
         raise ValueError('无效的进程启动计数')
+    return ticks
+
+
+def process_created(process):
+    ticks = process_start_ticks(process.pid)
     epoch, frequency = _clock()
     return epoch + ticks / frequency

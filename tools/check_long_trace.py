@@ -14,6 +14,8 @@ from unittest.mock import patch
 
 from src.desktop.settings import DesktopSettings
 from src.platforms.linux.trace_features import QueueDepth, TraceFeatures
+from src.platforms.linux.identity import _clock
+from src.platforms.linux.native_monitor import Worker, available
 from src.platforms.linux.long_trace import LongTraceService, NativeRecords, _capture, _export, _ingest_export, _write_state
 from src.platforms.linux.block_trace import mqsim_text
 from src.platforms.linux.long_trace_records import export_mqsim, extract_fio_profile, render_fio
@@ -202,6 +204,45 @@ def test_output_directories():
             launch.assert_called_once()
 
 
+def test_live_capture_target():
+    pid = os.getpid()
+    epoch, hz = _clock()
+    ticks = int(Path('/proc/self/stat').read_bytes().rsplit(b')', 1)[1].split()[19])
+    created = epoch + ticks / hz
+    if available():
+        worker = Worker('process')
+        try:
+            rows = worker.call('sample', {'epoch': epoch})['samples']
+            assert next(row['created'] for row in rows if row['pid'] == pid) == created
+        finally:
+            worker.close()
+
+    for supplied in (created, None):
+        with tempfile.TemporaryDirectory() as tmp:
+            service = LongTraceService(tmp)
+            with (patch('src.platforms.linux.long_trace.stat.S_ISBLK', return_value=True),
+                  patch('src.platforms.linux.long_trace.Path.is_file', return_value=True),
+                  patch('src.platforms.linux.long_trace.shutil.disk_usage', return_value=SimpleNamespace(free=4*2**30)),
+                  patch('src.platforms.linux.long_trace._launch') as launch):
+                try:
+                    service.start(pid, created - 1/hz, ['/dev/null'], tmp, {})
+                except ValueError as error:
+                    assert 'PID 已被复用' in str(error)
+                else:
+                    raise AssertionError('不应接受相差一个时钟计数的旧身份')
+                launch.assert_not_called()
+                session = service.start(pid, supplied, ['/dev/null'], tmp, {})['sessions'][0]
+            assert session['created'] == created and session['pid'] == pid
+            path = launch.call_args.args[1]
+            state = json.loads(path.read_text())
+            assert state['_start_ticks'] == ticks
+            path.with_suffix('.stop').write_text('manual')
+            with (patch('src.platforms.linux.identity._clock', return_value=(epoch + 1, hz)),
+                  patch('src.platforms.linux.long_trace._collector_command', return_value=['sleep', '3'])):
+                _capture(path, state)
+            assert state['status'] == 'stopped' and state['target_alive']
+
+
 def test_disk_guard():
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
@@ -245,6 +286,7 @@ def main():
     test_queue_depth_weights_time_and_uses_one_start_stage_per_device()
     test_fio_profile_filters_device_and_orders_requests()
     test_output_directories()
+    test_live_capture_target()
     test_disk_guard()
     first = record(30, 96, 1, 8 << 20, b'data')
     second = record(10, 48, 2, 8 << 20)

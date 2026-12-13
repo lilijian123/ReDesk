@@ -162,6 +162,7 @@ class DesktopApi:
                 raise ValueError('长时块采集仅支持 Linux')
             if action == 'long_trace_start':
                 minimum = self._settings.public()['long_trace_min_free_mib'] * 1024**2
+                data.setdefault('created', None)
                 return self._long_trace.start(**data, minimum_free_bytes=minimum)
             operations = {'long_trace_stop': self._long_trace.stop,
                           'long_trace_convert': self._long_trace.convert,
@@ -228,11 +229,11 @@ class DesktopApi:
 
     @staticmethod
     def _long_trace_devices(key=None):
-        from ..core.processes import matching_process
+        from ..platforms.linux.long_trace import capture_target
         from ..platforms.linux.block_trace import _disk_node
         suggested = set()
         if key is not None:
-            process = matching_process(key)
+            process, _, _ = capture_target(*key)
             root = Path('/proc', str(process.pid), 'root')
             try:
                 open_files = process.open_files()

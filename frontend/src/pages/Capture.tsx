@@ -70,6 +70,8 @@ export function CapturePage() {
   const conversion = session?.export
   const locksForm = busy || Boolean(active)
   const key: Key | undefined = target?.key
+  const manualPid = !target && /^\d{1,10}$/.test(search.trim()) ? Number(search) : null
+  const needsSelection = !target && !!search.trim() && manualPid === null
   const processes = useQuery({queryKey: ['capture-processes', search],
     queryFn: () => desktop('process_rows', {query: search, limit: 50, sort: 'pid'})})
   const available = useQuery({queryKey: ['capture-block-devices', key],
@@ -96,9 +98,9 @@ export function CapturePage() {
 
   function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!devices.length) return
+    if (!devices.length || needsSelection) return
     const values = new FormData(event.currentTarget)
-    const [pid, created] = target?.key ?? [null, null]
+    const [pid, created] = target?.key ?? [manualPid, null]
     void run(async () => {
       const next = await desktop('long_trace_start', {pid, created, devices, directory: directory.trim(), options: {
         stop_on_close: values.has('stop_on_close'),
@@ -123,12 +125,20 @@ export function CapturePage() {
         <div className="capture-fields">
           <div className="capture-field">
             <label htmlFor="capture-process">目标进程</label>
-            <input value={search} onChange={event => setSearch(event.target.value)} placeholder="搜索进程名称或 PID" aria-label="搜索进程名称或 PID"/>
-            <select id="capture-process" value={target?.key.join(':') ?? ''} onChange={event => {
+            <input value={search} onChange={event => {
+              setSearch(event.target.value)
+              setTarget(null)
+              clearError()
+            }} placeholder="搜索进程名称或直接输入 PID" aria-label="搜索进程名称或 PID"/>
+            <select id="capture-process" value={target?.key.join(':') ?? (needsSelection ? 'search' : manualPid === null ? '' : 'manual')} onChange={event => {
+              if (!event.target.value) setSearch('')
+              clearError()
               setTarget(processes.data?.rows.find(row => row.key.join(':') === event.target.value) ?? null)
               setPickedDevices(null)
             }}>
+              {needsSelection && <option value="search" disabled>请选择搜索结果</option>}
               <option value="">整设备（不指定进程）</option>
+              {manualPid !== null && <option value="manual">手动输入 · PID {manualPid}</option>}
               {target && !processes.data?.rows.some(row => row.key.join(':') === target.key.join(':')) &&
                 <option value={target.key.join(':')}>{target.name} · {target.key[0]}</option>}
               {processes.data?.rows.map(row => <option value={row.key.join(':')} key={row.id}>{row.name} · {row.key[0]}</option>)}
@@ -164,7 +174,7 @@ export function CapturePage() {
           </div>
         </div>
         <div className="capture-options">
-          <label><input name="stop_on_target_exit" type="checkbox" defaultChecked disabled={!target}/> 进程退出时停止</label>
+          <label><input name="stop_on_target_exit" type="checkbox" defaultChecked disabled={!target && manualPid === null}/> 进程退出时停止</label>
           <label><input name="stop_on_close" type="checkbox"/> 关闭应用时停止</label>
           <label>预留空间 <input key={minimumMiB} name="min_free_mib" aria-label="预留空间 MiB" type="number"
             min={minimumMiB} max={2**43-1} step="1" defaultValue={minimumMiB} required/> MiB</label>
@@ -215,7 +225,7 @@ export function CapturePage() {
       <div className="capture-section-title">
         <h2>采集与导出</h2>
         <div className="capture-controls">
-          <button className="capture-primary" type="submit" form="capture-config" disabled={locksForm || !devices.length || !directory.trim()}>开始采集</button>
+          <button className="capture-primary" type="submit" form="capture-config" disabled={locksForm || !devices.length || !directory.trim() || needsSelection}>开始采集</button>
           <button disabled={busy || !active || active.status === 'stopping'} onClick={() => void run(async () => {
             if (active) await desktop('long_trace_stop', {id: active.id})
           })}>{active && active.id !== session?.id ? '停止正在进行的采集' : '停止采集'}</button>
