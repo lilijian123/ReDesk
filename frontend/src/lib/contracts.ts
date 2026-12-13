@@ -148,7 +148,14 @@ export type UnlinkedSnapshot = {
   files:{id:string; path:string; allocated:number; logical:number
     holders:{pid:number; created:number|null; name:string; fds:number}[]}[]
 }
+type ReplayWriter = {pid:number; created:number; name:string; bytes:number}
+export type ReplayFrame = {timestamp:number; memory:number|null; io:number|null; writers:ReplayWriter[]}
+type ReplayGrowth = {id:string; path:string; growth_bytes:number;
+  suspects:{key:[number,number]; name:string; evidence:'trace'|'io'; path_count:number; write_bytes:number|null}[]}
+export type ReplayIncident = {id:string; kind:'memory'|'directory'; timestamp:number; growth:ReplayGrowth|null; pending:boolean; samples:ReplayFrame[]}
+export type ReplaySnapshot = {supported:boolean; events:ReplayIncident[]}
 export type Calls = {
+  incident_replay: [undefined, ReplaySnapshot];
   unlinked_files: [undefined, UnlinkedSnapshot];
   bootstrap: [undefined, Boot]; state: [undefined, DesktopState];
   system_tools: [undefined, Partial<Record<'blktrace'|'filefrag'|'perf'|'fio'|'python3-apt', 'ready'|'missing'|'unusable'>>];

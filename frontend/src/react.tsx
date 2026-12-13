@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { HashRouter, Navigate, NavLink, Outlet, Route, Routes, useLocation } from 'react-router'
 import { WindowControls } from './components/WindowControls'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
-import { Activity, Archive, Boxes, ChevronDown, Cpu, FileLock2, FolderSearch, HardDrive, Layers2, PackageOpen, PanelLeftClose, PanelLeftOpen, Settings, ShieldCheck, Sparkles, Trash2 } from 'lucide-react'
+import { Activity, Archive, Boxes, ChevronDown, Cpu, FileLock2, FolderSearch, HardDrive, Layers2, PackageOpen, PanelLeftClose, PanelLeftOpen, RotateCcw, Settings, ShieldCheck, Sparkles, Trash2 } from 'lucide-react'
 import { DesktopContext, ErrorNotice, useOperation } from './components/ui'
 import { Button } from './components/Button'
 import { desktop } from './lib/tauri'
@@ -14,6 +14,7 @@ import { MemoryPage } from './pages/Memory'
 import { pressureLabel } from './pages/PressurePanel'
 import { FilesPage } from './pages/Files'
 import { UnlinkedPage } from './pages/Unlinked'
+import { IncidentsPage } from './pages/Incidents'
 import { AppsPage } from './pages/Apps'
 import { SettingsPage } from './pages/Settings'
 import { CapturePage } from './pages/Capture'
@@ -23,6 +24,7 @@ const client = new QueryClient({defaultOptions:{queries:{retry:false, staleTime:
 const groups = [
   {label:'监控', links:[
     ['/monitor/io','进程 I/O 采集',Activity], ['/memory','内存监测',Cpu],
+    ['/monitor/incidents','异常回放',RotateCcw],
   ]},
   {label:'清理', links:[
     ['/files','文件清理',FolderSearch], ['/files/python','环境清理',Boxes],
@@ -129,6 +131,7 @@ function App() {
     <Route index element={<Navigate replace to="/memory"/>}/>
     <Route path="monitor"><Route path="io" element={<CapturePage/>}/></Route>
     <Route path="memory" element={<MemoryPage/>}/>
+    <Route path="monitor/incidents" element={<IncidentsPage/>}/>
     <Route path="files/unlinked" element={<UnlinkedPage/>}/>
     <Route path="files/:tool?" element={<FilesPage/>}/>
     <Route path="apps" element={<AppsPage/>}/>

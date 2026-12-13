@@ -40,6 +40,8 @@ class DesktopApi:
         self._dependencies = dependencies or DependencyService(self._directories.preview,
             recycle_residue=self._directories.recycle_residue)
         self._processes.set_trace_listener(self._directories.notify)
+        if hasattr(self._directories, 'set_replay_listener') and hasattr(self._processes, 'note_growth'):
+            self._directories.set_replay_listener(self._processes.note_growth)
         self._ai = AiService()
         self._python_environments = PythonEnvironmentService()
         self._closed = False
@@ -70,6 +72,8 @@ class DesktopApi:
             return {'ok': False, 'error': message[:1500]}
 
     def _dispatch(self, action, data):
+        if action == 'incident_replay':
+            return self._processes.incident_replay()
         if action == 'system_tools':
             if system.NAME != 'Linux':
                 return {}

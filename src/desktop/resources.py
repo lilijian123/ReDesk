@@ -144,6 +144,15 @@ class ProcessService:
         if self._on_refresh is not None and not self._closed.is_set():
             self._on_refresh(snapshot.processes, pressure)
 
+    def incident_replay(self):
+        if self._native_process is None:
+            return {'supported': False, 'events': []}
+        return self._native_process.replay()
+
+    def note_growth(self, event):
+        if self._native_process is not None and not self._closed.is_set():
+            self._native_process.note_growth(event)
+
     def icons(self, keys):
         if not isinstance(keys, list) or len(keys)>32:
             raise ValueError('每次最多请求32个可见进程图标')

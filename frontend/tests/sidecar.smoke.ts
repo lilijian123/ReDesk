@@ -103,6 +103,20 @@ try {
       assert.notEqual(attempt,79,'recursive watcher should publish the growth event')
       await sleep(100)
     }
+    for (let attempt=0;attempt<30;attempt++) {
+      const {supported,events} = await desktop('incident_replay')
+      assert.equal(supported,true)
+      const replay = events.find(item=>item.growth?.path===monitored)
+      if (replay) {
+        assert.equal(replay.kind,'directory')
+        assert.equal(replay.growth?.growth_bytes,growth)
+        assert.ok(replay.samples.length>0)
+        assert.ok(replay.pending)
+        break
+      }
+      assert.notEqual(attempt,29,'growth event should reach the native replay')
+      await sleep(100)
+    }
     await desktop('directory_remove',{id:quota.id})
     assert.equal((await desktop('directory_growth')).events.length,1)
   }

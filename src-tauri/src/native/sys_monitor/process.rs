@@ -1,3 +1,4 @@
+use super::replay::{Counter, Growth, Replay};
 use procfs::{
     process::{all_processes, Process, Stat},
     Current, Meminfo,
@@ -18,6 +19,7 @@ pub(super) struct ProcessMonitor {
     ticks: f64,
     page_size: u64,
     latest: Option<Arc<Mutex<Result<Value, String>>>>,
+    replay: Arc<Mutex<Replay>>,
 }
 
 impl Default for ProcessMonitor {
@@ -26,6 +28,7 @@ impl Default for ProcessMonitor {
             ticks: procfs::ticks_per_second() as f64,
             page_size: procfs::page_size(),
             latest: None,
+            replay: Arc::new(Mutex::new(Replay::default())),
         }
     }
 }
@@ -37,6 +40,14 @@ pub(super) fn handle(
     payload: Value,
     state: &mut ProcessMonitor,
 ) -> Result<Value, String> {
+    if action == "replay" {
+        return Ok(state.replay.lock().unwrap().payload());
+    }
+    if action == "replay_growth" {
+        let marker: Growth = serde_json::from_value(payload).map_err(|_| "无效的目录事件")?;
+        state.replay.lock().unwrap().growth(marker);
+        return Ok(Value::Null);
+    }
     let epoch = payload["epoch"]
         .as_f64()
         .filter(|value| value.is_finite() && *value > 0.0)
@@ -93,7 +104,10 @@ pub(super) fn handle(
 impl ProcessMonitor {
     fn latest_sample(&mut self, epoch: f64) -> Result<Value, String> {
         let latest = self.latest.get_or_insert_with(|| {
-            let sampler = Self::default();
+            let sampler = Self {
+                replay: self.replay.clone(),
+                ..Self::default()
+            };
             let latest = Arc::new(Mutex::new(sampler.sample(epoch)));
             let output = Arc::downgrade(&latest);
             thread::spawn(move || {
@@ -139,6 +153,14 @@ impl ProcessMonitor {
         } else {
             ((total - available) as f64 / total as f64 * 1000.0).round() / 10.0
         };
+        let now = monotonic();
+        let mut counters: Option<Vec<Counter>> = self
+            .replay
+            .lock()
+            .unwrap()
+            .needs_counters(now)
+            .then(Vec::new);
+        let mut scanned_for_io = 0;
         let mut samples = Vec::new();
         let mut unreadable = 0;
         for process in all_processes().map_err(|error| error.to_string())? {
@@ -153,19 +175,47 @@ impl ProcessMonitor {
                 .ok()
                 .map(|memory| memory.resident * self.page_size);
             unreadable += usize::from(rss.is_none());
+            let name =
+                process_name(&process, &stat).unwrap_or_else(|| format!("进程 {}", stat.pid));
+            let created = self.created(&stat, epoch);
+            if let Some(values) = counters.as_mut() {
+                if scanned_for_io < 2048 {
+                    scanned_for_io += 1;
+                    if let Ok(io) = process.io() {
+                        values.push((
+                            stat.pid,
+                            stat.starttime,
+                            created,
+                            name.clone(),
+                            io.write_bytes,
+                        ));
+                    }
+                }
+            }
             samples.push(json!({
-                "pid": stat.pid, "created": self.created(&stat, epoch),
-                "name": process_name(&process, &stat).unwrap_or_else(|| format!("进程 {}", stat.pid)),
-                "rss": rss, "parent_pid": stat.ppid,
+                "pid": stat.pid, "created": created, "name": name, "rss": rss, "parent_pid": stat.ppid,
             }));
         }
+        let memory_psi = pressure("/proc/pressure/memory");
+        let io_psi = pressure("/proc/pressure/io");
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs_f64();
+        let some =
+            |sample: &Option<Value>| sample.as_ref().and_then(|value| value["some"].as_f64());
+        self.replay.lock().unwrap().tick(
+            now,
+            timestamp,
+            some(&memory_psi),
+            some(&io_psi),
+            counters,
+        );
         Ok(
             json!({"total": total, "available": available, "percent": percent,
                 "samples": samples, "unreadable": unreadable,
-                "pressure": {"memory": pressure("/proc/pressure/memory"), "io": pressure("/proc/pressure/io"),
-                             "swap": swap(), "zram": zram()},
-                "timestamp": SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64(),
-                "sample_at": monotonic(),
+                "pressure": {"memory": memory_psi, "io": io_psi, "swap": swap(), "zram": zram()},
+                "timestamp": timestamp, "sample_at": now,
             }),
         )
     }

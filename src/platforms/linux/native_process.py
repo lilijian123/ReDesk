@@ -29,6 +29,13 @@ class NativeProcessMonitor:
                                tuple(processes), data['timestamp'], data['unreadable']),
                 data['pressure'])
 
+    def replay(self):
+        return self._list.call('replay')
+
+    def note_growth(self, event):
+        self._list.call('replay_growth', {key: event[key] for key in
+                        ('id', 'path', 'ended_at', 'ended_mono', 'growth_bytes', 'suspects')})
+
     def basic(self, key):
         data = self._basic.call('basic', {'epoch': self._epoch, 'key': key})
         captured = time.monotonic()

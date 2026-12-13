@@ -3,6 +3,7 @@ mod directory;
 mod io_sample;
 mod pressure;
 mod process;
+mod replay;
 
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};

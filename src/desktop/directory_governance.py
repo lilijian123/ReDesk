@@ -73,6 +73,7 @@ class DirectoryService:
                 self._pending[item['id']] = time.monotonic()
             self._vault = {item['id']: item for item in saved.get('vault', [])}
             self._recover()
+        self._replay_listener = None
         self._thread = threading.Thread(target=self._run, name='directory-governance', daemon=True)
         self._thread.start()
 
@@ -288,15 +289,26 @@ class DirectoryService:
                                             '通知覆盖不完整；每 30 秒定时检查，期间变化可能延迟'))
                     if event is not None:
                         self._growth.sample_io(event['_end'], force=True)
+                        ended_mono = event['_end']
+                        recorded = False
                         with self._lock:
                             if id in self._roots:
                                 self._growth.record(event, self._writes.get(id, {}))
+                                recorded = True
+                        if recorded and self._replay_listener is not None:
+                            try:
+                                self._replay_listener({**event, 'ended_mono': ended_mono})
+                            except (OSError, ValueError):
+                                pass  # Replay must not interrupt quota monitoring.
                 except (OSError, ValueError) as error:
                     with self._lock:
                         if id in self._roots:
                             self._pending[id] = time.monotonic() + 30
                             self._roots[id].update(busy=False, complete=False, errors=[str(error)],
                                                    status='检查失败；30 秒后重试', _last_scan=time.monotonic())
+
+    def set_replay_listener(self, listener):
+        self._replay_listener = listener
 
     def growth_history(self):
         with self._lock:
