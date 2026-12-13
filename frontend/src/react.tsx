@@ -78,6 +78,9 @@ function DesktopLayout() {
     const state = stream.data
     if (!state) return
     const tasks: BackgroundTask[] = []
+    if (state.demo.running)
+      tasks.push({id:'demo',label:'体验演示',path:'/settings',
+        detail:typeof state.demo.log_bytes==='number'?'日志 '+formatBytes(state.demo.log_bytes):'运行中'})
     for (const session of state.long_trace.sessions) {
       if (['starting','running','stopping'].includes(session.status))
         tasks.push({id:session.id,label:'块 I/O 采集',path:'/monitor/io',detail:'PID '+session.pid+' · '+formatBytes(session.bytes_written)})

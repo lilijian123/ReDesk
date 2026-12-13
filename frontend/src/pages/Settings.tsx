@@ -1,9 +1,11 @@
 import { useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router'
+import { formatBytes } from '../lib/format'
 import { CopyCommand } from '../components/CopyCommand'
 import { ErrorNotice, Panel, useDesktop, useOperation } from '../components/ui'
 import { desktop } from '../lib/tauri'
-import type { Boot, Calls } from '../lib/contracts'
+import type { Boot, Calls, DesktopState } from '../lib/contracts'
 import type { Theme } from '../lib/store'
 
 const optionalTools = [
@@ -40,8 +42,35 @@ function SystemTools() {
   </Panel>
 }
 
+function DemoPanel() {
+  const {state} = useDesktop()
+  const {demo} = state
+  const scanning = Boolean(state.files?.workspaces.cleanup?.busy || state.files?.workspaces.cleanup?.duplicates.busy)
+  const client = useQueryClient()
+  const {busy,run,error} = useOperation()
+  const status = demo.running?'运行中':demo.path?'已结束':'未启动'
+  const action = busy ? (demo.running?'正在停止…':'正在启动…') : demo.running?'停止演示':'启动体验演示'
+  return <Panel title="体验演示">
+    <div className="row" aria-label="演示状态">
+      <strong className={demo.running?'datum':''} role="status">{status}</strong>
+      {typeof demo.log_bytes==='number' &&
+        <span className="datum">演示日志 <strong>{formatBytes(demo.log_bytes)}</strong></span>}
+    </div>
+    <p className="muted">{scanning && !demo.running?'请先等当前扫描完成。':'演示会写入临时日志并扫描示例文件，最长运行 2 分钟。'}</p>
+    <div className="row">
+      <button type="button" className={demo.running?'':'primary'} disabled={busy || (scanning && !demo.running)}
+        onClick={()=>void run(async()=>{
+          const result = await desktop('demo',{enabled:!demo.running})
+          client.setQueryData<DesktopState>(['desktop-state'],current=>current?{...current,demo:result}:current)
+        })}>{action}</button>
+      {demo.path && <Link className="diag-link" to="/files">查看扫描结果</Link>}
+    </div>
+    <ErrorNotice error={error}/>
+  </Panel>
+}
+
 export function SettingsPage() {
-  const {boot,state:{demo}} = useDesktop()
+  const {boot} = useDesktop()
   const client = useQueryClient()
   const {busy,run,error} = useOperation()
   const [theme,setTheme] = useState(boot.theme)
@@ -66,6 +95,7 @@ export function SettingsPage() {
     setMessage('API Key 已移除')
   }
   return <><h1>设置</h1><ErrorNotice error={error||boot.settings_error}/>
+    <DemoPanel/>
     <Panel title="外观">
       <form className="row" onSubmit={(event)=>save(event,{theme},'外观已保存')}>
         <label>主题 <select value={theme} onChange={(event)=>setTheme(event.target.value as Theme)}>
@@ -100,10 +130,6 @@ export function SettingsPage() {
         <button className="primary" disabled={busy||!key.trim()}>保存 Key</button>
         <button type="button" disabled={busy||!boot.has_key} onClick={()=>void run(clear)}>移除已保存的 Key</button>
       </form>
-    </Panel>
-    <Panel title="体验演示">
-      {demo.path && <p className="muted">{demo.path}</p>}
-      <button disabled={busy} onClick={()=>void run(async()=>{await desktop('demo',{enabled:!demo.running})})}>{demo.running?'停止演示':'启动体验演示'}</button>
     </Panel>
     <p role="status">{message}</p>
   </>

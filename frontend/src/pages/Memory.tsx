@@ -6,6 +6,7 @@ import { useLocation, useSearchParams } from 'react-router'
 import { Confirm, DataFields, ErrorNotice, Pagination, Panel, useDesktop, useOperation, VirtualRows } from '../components/ui'
 import { AiDrawer, AiPanel, AiRowButton } from '../components/AiPanel'
 import { desktop } from '../lib/tauri'
+import { useProcessView } from '../lib/store'
 import { formatBytes } from '../lib/format'
 import type { AiAction, Key, Selected } from '../lib/contracts'
 import { BlockTrace } from './BlockTrace'
@@ -233,7 +234,7 @@ export function MemoryPage() {
   const [page,setPage] = useState(0)
   const [query,setQuery] = useState('')
   const [sort,setSort] = useState('rss')
-  const [tree,setTree] = useState(true)
+  const {tree,setTree} = useProcessView()
   const [expansion,setExpansion] = useState<{open:boolean; exceptions:Key[]}>({open:true,exceptions:[]})
   const treeOptions = tree ? {expand_tree:expansion.open,tree_exceptions:expansion.exceptions} : undefined
   const exceptions = new Set(expansion.exceptions.map((key)=>key.join(':')))

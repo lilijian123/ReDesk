@@ -14,14 +14,14 @@ import { SettingsPage } from '../src/pages/Settings'
 
 vi.mock('../src/lib/tauri',()=>({desktop:vi.fn(),errorMessage:(error:Error|string)=>String(error instanceof Error?error.message:error)}))
 
-async function withUi(test:(host:HTMLElement, render:(ui:React.ReactNode, boot?:Partial<Boot>, ai?:Partial<DesktopState['ai']>)=>Promise<void>)=>Promise<void>) {
+async function withUi(test:(host:HTMLElement, render:(ui:React.ReactNode, boot?:Partial<Boot>, ai?:Partial<DesktopState['ai']>, demo?:DesktopState['demo'])=>Promise<void>)=>Promise<void>) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true)
   const client = new QueryClient({defaultOptions:{queries:{retry:false}}})
   const host = document.body.appendChild(document.createElement('div'))
   const root = createRoot(host)
-  const render = async(ui:React.ReactNode, boot:Partial<Boot>={}, ai:Partial<DesktopState['ai']>={})=>{
+  const render = async(ui:React.ReactNode, boot:Partial<Boot>={}, ai:Partial<DesktopState['ai']>={}, demo:DesktopState['demo']={running:false,path:'',log_bytes:null})=>{
     const value = {boot:{platform:'Linux',models:['deepseek-chat'],model:'deepseek-chat', ...boot},
-      state:{demo:{running:false},ai:{request:0, ...ai}}} as React.ContextType<typeof DesktopContext>
+      state:{demo,ai:{request:0, ...ai}}} as React.ContextType<typeof DesktopContext>
     await act(async()=>{
       root.render(<QueryClientProvider client={client}><DesktopContext.Provider value={value}><MemoryRouter>{ui}</MemoryRouter></DesktopContext.Provider></QueryClientProvider>)
     })
@@ -80,6 +80,36 @@ it('设置页区分可选依赖已就绪、缺失、不可用',async()=>{
     expect(host.textContent).toMatch(/filefrag.*已就绪/)
     expect(host.textContent).toMatch(/perf.*已安装但不可用/)
     expect(host.textContent).toContain('sudo apt install python3-apt')
+  })
+})
+
+it('演示显示启动中、真实写入量、清理入口与停止反馈',async()=>{
+  await withUi(async(host,render)=>{
+    const boot = {platform:'Windows'}
+    const demo = {running:true,path:'/tmp/demo-fixture',log_bytes:4096}
+    let finish!:()=>void
+    const waiting = new Promise<typeof demo>(resolve=>{finish=()=>resolve(demo)})
+    vi.mocked(desktop).mockReturnValueOnce(waiting)
+    const button = (name:string)=>[...host.querySelectorAll('button')].find(x=>x.textContent===name)!
+    const card = ()=> host.querySelector('[aria-label="演示状态"]')!
+    await render(<SettingsPage/>,boot)
+    expect(card()?.textContent).toContain('未启动')
+    await act(async()=>button('启动体验演示').click())
+    expect(button('正在启动…').disabled).toBe(true)
+    expect(desktop).toHaveBeenCalledWith('demo',{enabled:true})
+    await act(async()=>finish())
+    await render(<SettingsPage/>,boot,{},demo)
+    expect(card().textContent).toContain('运行中')
+    expect(card().textContent).toContain('4 KiB')
+    expect(host.querySelector('a[href="/files"]')?.textContent).toContain('查看扫描结果')
+    await render(<SettingsPage/>,boot,{},{...demo,log_bytes:8192})
+    expect(card().textContent).toContain('8 KiB')
+    const stopped = {...demo,running:false,log_bytes:8192}
+    vi.mocked(desktop).mockResolvedValueOnce(stopped)
+    await act(async()=>button('停止演示').click())
+    expect(desktop).toHaveBeenLastCalledWith('demo',{enabled:false})
+    await render(<SettingsPage/>,boot,{},stopped)
+    expect(card().textContent).toContain('已结束')
   })
 })
 

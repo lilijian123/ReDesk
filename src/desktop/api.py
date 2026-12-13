@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import threading
@@ -95,8 +96,7 @@ class DesktopApi:
                     'dependencies': self._dependencies.state(),
                     'python_environments': self._python_environments.state(),
                     'long_trace': self._long_trace.state() if self._long_trace else {'sessions': []},
-                    'demo': {'running': bool(self._demo_process and self._demo_process.poll() is None),
-                             'path': str(self._demo_root) if self._demo_root else ''}}
+                    'demo': self._demo_snapshot()}
         if action == 'process_select':
             with self._lock:
                 previous = self._processes.state().get('selected')
@@ -310,16 +310,41 @@ class DesktopApi:
                 continue
         raise ValueError(f'无法打开目录 {folder}，请手动打开。Linux 请安装 xdg-utils 和文件管理器，WSL 请检查 Windows 互操作。')
 
-    def _demo(self, enabled):
+    def _demo_snapshot(self):
         with self._lock:
-            if self._demo_process and self._demo_process.poll() is None:
-                self._demo_process.terminate()
-            self._demo_process = None
-            if enabled:
-                self._demo_root = create_demo_directory()
-                self._demo_process = launch_demo(self._demo_root)
-                self._files.scan([str(self._demo_root)], 'folder')
-            return {'running': enabled, 'path': str(self._demo_root) if self._demo_root else ''}
+            root, process = self._demo_root, self._demo_process
+            log_bytes = None
+            if root is not None:
+                try:
+                    log = (root / '运行日志.log').lstat()
+                    if stat.S_ISREG(log.st_mode):
+                        log_bytes = log.st_size
+                except OSError:
+                    pass
+            return {'running': bool(process and process.poll() is None),
+                    'path': str(root) if root is not None else '', 'log_bytes': log_bytes}
+
+    def _demo(self, enabled):
+        if type(enabled) is not bool:
+            raise ValueError('无效的演示开关')
+        with self._lock:
+            process = self._demo_process
+            running = process is not None and process.poll() is None
+            if enabled and not running:
+                workspace = self._files.state()
+                if workspace['busy'] or workspace['duplicates']['busy']:
+                    raise ValueError('请等待当前文件扫描完成后再启动演示')
+                root = create_demo_directory()
+                self._files.scan([str(root)], 'folder')
+                self._demo_process = launch_demo(root)
+                self._demo_root = root
+            if not enabled and running:
+                process.terminate()
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    raise ValueError('演示仍在停止，请稍后重试')
+            return self._demo_snapshot()
 
     def _shutdown(self):
         if self._closed: return

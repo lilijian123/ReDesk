@@ -126,6 +126,7 @@ export type PressureGuardState = {
   events:(PressureProtection & {action:'apply'|'restore'; reason:string})[];
   diagnostics?:GuardDiagnostics;
 }
+export type DemoState = {running:boolean; path:string; log_bytes:number|null}
 export type DesktopState = {
   memory: {selected: Selected | null; total: number; available: number; percent: number | null; process_count: number; pressure: PressureSample | null};
   python_environments: PythonEnvironmentState;
@@ -136,7 +137,7 @@ export type DesktopState = {
   directories: {generation: number; roots: Root[]; vault: VaultItem[]; growth_latest: string | null};
   control: {capabilities: {available?: boolean; cpu?: boolean; memory?: boolean; io?: boolean; scope?: string; reason?: string; devices?: {id: string; label: string}[]}; managed: {key: Key; active: boolean; rule?: LimitRuleMatch | null}[]; pressure_guard:PressureGuardState|null};
   ai: {busy: boolean; mode?: Calls['ai'][0]['mode']; request?: number; text?: string; error?: string; target?: string; actions?: AiAction[]};
-  demo: {running: boolean; path: string};
+  demo: DemoState;
 }
 type WorkspaceCall = {workspace: Workspace}
 type Scoped = WorkspaceCall & {tool?: Workspace; scope?: string}
@@ -230,7 +231,7 @@ export type Calls = {
   ai: [AiRequest, DesktopState['ai']];
   ai_request: [{request: number}, {messages: {role: string; content: string}[]}];
   ai_cancel: [undefined, DesktopState['ai']];
-  demo: [{enabled: boolean}, unknown];
+  demo: [{enabled: boolean}, DemoState];
 }
 export type Action = keyof Calls
 export type Args<A extends Action> = Calls[A][0] extends undefined ? [] : [Calls[A][0]]

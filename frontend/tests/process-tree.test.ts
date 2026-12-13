@@ -16,13 +16,14 @@ vi.mock('@tanstack/react-virtual', () => ({
   }),
 }))
 
+const data = {boot:{platform:'Linux'},state:{memory:{selected:null},control:{capabilities:{memory:false,reason:'未配置 REDESK_CGROUP_ROOT'},pressure_guard:null}}} as unknown as NonNullable<React.ContextType<typeof DesktopContext>>
+
 it('折叠时立即隐藏所有子孙进程，轮询后保持折叠，再次点击恢复', async () => {
   vi.useFakeTimers()
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true)
   const host = document.body.appendChild(document.createElement('div'))
   const root = createRoot(host)
   const client = new QueryClient({defaultOptions:{queries:{retry:false,gcTime:Infinity}}})
-  const data = {boot:{platform:'Linux'},state:{memory:{selected:null},control:{capabilities:{memory:false,reason:'未配置 REDESK_CGROUP_ROOT'},pressure_guard:null}}} as unknown as NonNullable<React.ContextType<typeof DesktopContext>>
   const parent = {id:'7:1',key:[7,1],name:'父进程',depth:0,has_children:true,ancestor_keys:[]}
   const child = {id:'8:2',key:[8,2],name:'子进程',depth:1,has_children:true,ancestor_keys:[[7,1]]}
   const grandchild = {id:'9:3',key:[9,3],name:'孙进程',depth:2,has_children:false,ancestor_keys:[[7,1],[8,2]]}
@@ -71,5 +72,44 @@ it('折叠时立即隐藏所有子孙进程，轮询后保持折叠，再次点�
     host.remove()
     vi.unstubAllGlobals()
     vi.useRealTimers()
+  }
+})
+
+it('进程树默认开启，切到平铺后重新进入进程页沿用上次选择',async()=>{
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true)
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const client = new QueryClient({defaultOptions:{queries:{retry:false}}})
+  vi.mocked(desktop).mockResolvedValue({rows:[],total:0})
+  const checkbox = ()=>host.querySelector<HTMLInputElement>('.memory-columns label input[type=checkbox]')!
+  const enter = async()=>act(async()=>{
+    root.render(createElement(QueryClientProvider,{client},
+      createElement(DesktopContext.Provider,{value:data},createElement(MemoryRouter,{},createElement(MemoryPage)))))
+  })
+  try {
+    await enter()
+    expect(checkbox().checked).toBe(true)
+    await act(async()=>checkbox().click())
+    expect(checkbox().checked).toBe(false)
+    await act(async()=>root.render(null))
+    client.clear()
+    vi.mocked(desktop).mockClear()
+    await enter()
+    expect(checkbox().checked).toBe(false)
+    expect(host.textContent).not.toContain('全部折叠')
+    expect(desktop).toHaveBeenCalledWith('process_rows',expect.objectContaining({tree:false,offset:0}))
+    vi.resetModules()
+    const {useProcessView} = await import('../src/lib/store')
+    expect(useProcessView.getState().tree).toBe(false)
+    await act(async()=>checkbox().click())
+    expect(checkbox().checked).toBe(true)
+    expect(host.textContent).toContain('全部折叠')
+  } finally {
+    await act(async()=>root.unmount())
+    client.clear()
+    host.remove()
+    vi.unstubAllGlobals()
+    vi.mocked(desktop).mockReset()
+    localStorage.removeItem('redesk.processTree')
   }
 })
