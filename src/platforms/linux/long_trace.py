@@ -118,15 +118,7 @@ class LongTraceService:
     def output_directories(devices):
         from .block_trace import _disk_node
 
-        home = Path.home()
-        data = Path(os.environ.get('XDG_DATA_HOME', ''))
-        default = (data if data.is_absolute() else home / '.local/share') / 'redesk/traces'
-        try:
-            default.mkdir(parents=True, exist_ok=True, mode=0o700)
-            default = _output_directory(default)
-        except (OSError, ValueError):
-            default = _output_directory(home)
-
+        default = _output_directory(Path.home())
         result = {'directory': str(default), 'alternate': None}
         if devices:
             for volume in psutil.disk_partitions():

@@ -166,7 +166,7 @@ def test_fio_profile_filters_device_and_orders_requests():
 
 
 def test_output_directories():
-    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'XDG_DATA_HOME': tmp}):
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'HOME': tmp}):
         root = Path(tmp)
         service = LongTraceService(root / 'config')
         other = root / 'other'
@@ -178,7 +178,7 @@ def test_output_directories():
             output = service.output_directories(['/dev/sda'])
             assert output['alternate'] is None
             assert service.output_directories(['/dev/sdb'])['alternate'] == str(other)
-        default = root / 'redesk/traces'
+        default = root
         assert output['directory'] == str(default)
         (default / 'probe').write_bytes(b'ok')
 
