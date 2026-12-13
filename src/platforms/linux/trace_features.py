@@ -40,7 +40,6 @@ class TraceFeatures:
                     lba=list(self._lba))
 
 
-QUEUE_TRACE_FILTER = ('-a', 'queue', '-a', 'issue', '-a', 'complete', '-a', 'requeue')
 _WINDOW_NS = 10**9
 _MAX_WINDOWS = 120
 _MAX_PENDING = 32_768

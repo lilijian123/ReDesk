@@ -16,9 +16,9 @@ import time
 import psutil
 
 from ...core.processes import matching_process
-from . import native_trace
+from . import collector, native_trace
 from .long_trace_records import NativeRecords
-from .trace_features import QUEUE_TRACE_FILTER, QueueDepth, TraceFeatures
+from .trace_features import QueueDepth, TraceFeatures
 
 
 _EVENT = re.compile(
@@ -207,7 +207,7 @@ class BlockTrace:
 
     def _run(self):
         try:
-            if os.geteuid() != 0:
+            if os.geteuid() != 0 and not ((self.path or self.pid_devices) and collector.HELPER.is_file()):
                 self.status = '等待 sudo 授权，请查看启动 ReDesk 的终端'
                 with subprocess.Popen(['/usr/bin/sudo', '-v']) as authorization:
                     while authorization.poll() is None and not self._stop.wait(.1):
@@ -319,12 +319,7 @@ class BlockTrace:
             raise ValueError('没有发现可追踪的块设备，请添加目标设备上的文件')
         self.capture_devices = sorted(map(str, nodes))
         births = _thread_births(target.pid) if self.pid_devices else None
-        trace = ['/usr/sbin/blktrace', *QUEUE_TRACE_FILTER, '-o', '-', '-w', str(_DURATION)]
-        for node in self.capture_devices:
-            trace.extend(('-d', node))
-        if os.geteuid() != 0:
-            # Privilege is granted only to the installed collector, with fixed options.
-            trace[:0] = ['/usr/bin/sudo', '-n', '--']
+        trace = collector.command(['-w', str(_DURATION)], self.capture_devices)
         environment = {**os.environ, 'LC_ALL': 'C'}
         size_limit = False
         with tempfile.TemporaryFile(dir='/dev/shm') as data, tempfile.TemporaryFile(dir='/dev/shm') as errors:
@@ -336,7 +331,7 @@ class BlockTrace:
                 while True:
                     now = time.monotonic()
                     if stopped is None and (self._stop.is_set() or size_limit or now > deadline):
-                        child.send_signal(signal.SIGINT)
+                        collector.stop(child)
                         stopped = now
                     if stopped is not None and now - stopped > 5:
                         child.kill()

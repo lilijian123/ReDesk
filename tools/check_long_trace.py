@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from src.desktop.settings import DesktopSettings
 from src.platforms.linux.trace_features import QueueDepth, TraceFeatures
+from src.platforms.linux import collector
 from src.platforms.linux.identity import _clock
 from src.platforms.linux.native_monitor import Worker, available
 from src.platforms.linux.long_trace import LongTraceService, NativeRecords, _capture, _export, _ingest_export, _write_state
@@ -204,6 +205,32 @@ def test_output_directories():
             launch.assert_called_once()
 
 
+def test_collector():
+    with (patch.object(Path, 'is_dir', return_value=True),
+          patch.object(Path, 'is_symlink', return_value=False),
+          patch.object(Path, 'is_block_device', return_value=True),
+          patch.object(Path, 'is_file', return_value=True),
+          patch('os.geteuid', return_value=1000)):
+        for options in (['-w', '30'], ['-b', '256', '-n', '3']):
+            command = collector.command(options, ['/dev/nvme0n1', '/dev/sdb'])
+            assert command[:4] == ['/usr/bin/sudo', '-n', '--', str(collector.HELPER)]
+            argv = collector.checked_arguments(command[4:])
+            assert argv[0] == '/usr/sbin/blktrace' and argv[9:] == ['-o', '-', *command[4:]]
+        for args in (['-w', '30', '-d', '/dev/../etc/passwd'], ['-w', '30', '-o', 'file'],
+                     ['-b', '4097', '-n', '4', '-d', '/dev/sda'], ['-w', '30', '-d', '/dev/sda', '-k']):
+            try:
+                collector.checked_arguments(args)
+            except ValueError:
+                continue
+            raise AssertionError(args)
+
+    child = SimpleNamespace(args=command, pid=42)
+    with patch('subprocess.run') as send:
+        collector.stop(child)
+        assert send.call_args.kwargs['start_new_session']
+        assert send.call_args.args[0] == ['/bin/kill', '-INT', '42']
+
+
 def test_live_capture_target():
     pid = os.getpid()
     epoch, hz = _clock()
@@ -236,7 +263,10 @@ def test_live_capture_target():
             path = launch.call_args.args[1]
             state = json.loads(path.read_text())
             assert state['_start_ticks'] == ticks
-            path.with_suffix('.stop').write_text('manual')
+            state['_worker'] = [pid, created - 1, ticks]
+            _write_state(path, state)
+            assert service.stop(session['id'])['sessions'][0]['status'] == 'starting'
+            assert path.with_suffix('.stop').read_text() == 'manual'
             with (patch('src.platforms.linux.identity._clock', return_value=(epoch + 1, hz)),
                   patch('src.platforms.linux.long_trace._collector_command', return_value=['sleep', '3'])):
                 _capture(path, state)
@@ -286,6 +316,7 @@ def main():
     test_queue_depth_weights_time_and_uses_one_start_stage_per_device()
     test_fio_profile_filters_device_and_orders_requests()
     test_output_directories()
+    test_collector()
     test_live_capture_target()
     test_disk_guard()
     first = record(30, 96, 1, 8 << 20, b'data')

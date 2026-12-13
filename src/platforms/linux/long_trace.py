@@ -18,10 +18,10 @@ from uuid import uuid4
 import psutil
 
 from .identity import _clock, process_start_ticks
-from . import native_trace
+from . import collector, native_trace
 from .long_trace_records import (NativeRecords, export_mqsim, extract_fio_profile,
                                  fio_directory, ingest_export as _ingest_export, render_fio)
-from .trace_features import QUEUE_TRACE_FILTER, QueueDepth, TraceFeatures
+from .trace_features import QueueDepth, TraceFeatures
 
 
 _ACTIVE = ('starting', 'running', 'stopping')
@@ -44,7 +44,10 @@ def _read_state(path):
 def _process_alive(identity):
     try:
         process = psutil.Process(identity[0])
-        return process.create_time() == identity[1] and process.status() != psutil.STATUS_ZOMBIE
+        # 老会话只有墙上时间。新会话用内核计数，避免校时后拒绝停止请求。
+        same = (process_start_ticks(identity[0]) == identity[2] if len(identity) == 3
+                else process.create_time() == identity[1])
+        return same and process.status() != psutil.STATUS_ZOMBIE
     except psutil.NoSuchProcess:
         return False
 
@@ -220,7 +223,7 @@ class LongTraceService:
                 'samples': [], 'error': None,
                 'export': {'status': 'idle', 'processed_bytes': 0, 'total_bytes': 0, 'rows': 0,
                            'path': None, 'paths': [], 'error': None},
-                '_launched': now, '_owner': [os.getpid(), psutil.Process().create_time()],
+                '_launched': now, '_owner': [os.getpid(), psutil.Process().create_time(), process_start_ticks(os.getpid())],
             }
             _write_state(state_path, state)
             try:
@@ -234,7 +237,7 @@ class LongTraceService:
     def stop(self, id):
         path = self._path(id)
         state = _read_state(path)
-        if state['status'] in _ACTIVE and _worker_alive(state):
+        if state['status'] in _ACTIVE:
             path.with_suffix('.stop').write_text('manual', encoding='utf-8')
         return self.state()
 
@@ -307,13 +310,8 @@ class LongTraceService:
 
 def _collector_command(state):
     options = state['options']
-    command = ['/usr/sbin/blktrace', *QUEUE_TRACE_FILTER, '-o', '-',
-               '-b', str(options['buffer_kib']), '-n', str(options['buffer_count'])]
-    for device in state['devices']:
-        command.extend(('-d', device))
-    if os.geteuid() != 0:
-        command[:0] = ['/usr/bin/sudo', '-n', '--']
-    return command
+    return collector.command(['-b', str(options['buffer_kib']), '-n', str(options['buffer_count'])],
+                             state['devices'])
 
 
 def _capture(path, state):
@@ -404,7 +402,7 @@ def _capture(path, state):
                             elif state['options']['stop_on_close'] and state.get('_owner') and not _process_alive(state['_owner']):
                                 state['reason'] = 'app_close'
                             if state['reason']:
-                                child.send_signal(signal.SIGINT)
+                                collector.stop(child)
                                 stopping = now
                                 state['status'] = 'stopping'
                                 if native is not None:
@@ -439,7 +437,7 @@ def _capture(path, state):
                         offset, pending = decoder.offset, len(decoder.pending)
                 finally:
                     if child.poll() is None:
-                        child.send_signal(signal.SIGINT)
+                        collector.stop(child)
                         child.stdout.close()
                         try:
                             child.wait(timeout=5)
@@ -456,6 +454,8 @@ def _capture(path, state):
             os.close(descriptor)
     state.update(_cutoff=cutoff, features=feature_snapshot,
                  dropped=sum(map(int, re.findall(r'(\d+) .*dropped events', log))))
+    if result and 'sudo: a password is required' in log:
+        raise ValueError('尚未授权块设备采集，请按 README 安装免密采集助手，或在启动终端执行 sudo -v')
     if (result and not (state['reason'] and result in (-signal.SIGINT, 128 + signal.SIGINT))) or pending or re.search(r'(?:BLKTRACESETUP|BLKTRACESTART|\b(?:read|write|poll) failed)', log):
         raise ValueError(log.strip()[-900:] or '采集未能完整停止')
     if state['reason'] is None:
@@ -497,7 +497,7 @@ def run_worker(mode, state_path):
         raise ValueError('无效的普通用户工作进程')
     path = Path(state_path)
     state = _read_state(path)
-    state['_worker'] = [os.getpid(), psutil.Process().create_time()]
+    state['_worker'] = [os.getpid(), psutil.Process().create_time(), process_start_ticks(os.getpid())]
     _write_state(path, state)
     try:
         if mode == 'capture':

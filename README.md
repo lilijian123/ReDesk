@@ -138,7 +138,13 @@ python3 --version
 | `snapd` / `flatpak` | 列出并卸载对应来源的包 | 缺哪个工具，就无法使用对应来源的包管理操作。 |
 | `xdg-utils` | 使用 `xdg-open` 打开长时采集与导出目录 | 无法从采集界面直接打开目录。 |
 
-块设备追踪还取决于内核、设备和权限。在需要 sudo 授权的场景，可在启动 ReDesk 的同一终端执行 `sudo -v`，随后以普通用户启动应用。WSL2 的采集范围受虚拟块设备和当前内核限制。
+### 首次授权块设备采集
+
+下面两种安装方式都提供免密采集。需要此功能时，先安装 `sudo`、`python3`、`procps` 和 `blktrace`，再用自己的账号执行对应的授权命令。管理员确认一次后，短时和长时 blktrace 采集均无需再次输入密码，桌面仍以普通用户运行。只用其他功能时可跳过授权命令。未安装助手时仍可在启动终端执行 `sudo -v` 临时授权。
+
+授权按 Linux 用户生效。该账号下的任意程序均可调用助手读取本机整盘 I/O 元数据，即使界面选择了 PID，原始记录也可能包含其他进程的活动。只给可信账号授权。助手固定事件类型和标准输出，校验设备与缓冲参数，不授予 perf、卸载或任意命令免密权限。内核需支持块追踪，WSL2 只能追踪可见的虚拟块设备。
+
+助手和规则分别保存在 `/usr/local/sbin/redesk-blktrace-<UID>` 和 `/etc/sudoers.d/redesk-capture-<UID>`。更新助手时重新执行授权命令。卸载前或不再使用时，在同一命令末尾添加 `--remove` 撤销。
 
 ## 安装与启动方式
 
@@ -150,6 +156,8 @@ python3 --version
 read -r -p 'ReDesk .deb 的绝对路径：' deb
 sudo apt update
 sudo apt install "$deb"
+# 使用块设备采集时执行一次
+sudo bash /usr/share/redesk/tools/setup-blktrace.sh
 redesk
 ```
 
@@ -164,6 +172,8 @@ cd ReDesk
 python3 -m venv .venv-linux
 .venv-linux/bin/python -m pip install -r requirements.txt pyinstaller
 npm ci --prefix frontend
+# 使用块设备采集时执行一次
+sudo bash tools/setup-blktrace.sh
 ./run.sh
 ```
 
