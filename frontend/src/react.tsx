@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { HashRouter, Navigate, NavLink, Outlet, Route, Routes, useLocation } from 'react-router'
 import { WindowControls } from './components/WindowControls'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
-import { Activity, Archive, Boxes, ChevronDown, Cpu, FolderSearch, HardDrive, Layers2, PackageOpen, PanelLeftClose, PanelLeftOpen, Settings, ShieldCheck, Sparkles, Trash2 } from 'lucide-react'
+import { Activity, Archive, Boxes, ChevronDown, Cpu, FileLock2, FolderSearch, HardDrive, Layers2, PackageOpen, PanelLeftClose, PanelLeftOpen, Settings, ShieldCheck, Sparkles, Trash2 } from 'lucide-react'
 import { DesktopContext, ErrorNotice, useOperation } from './components/ui'
 import { Button } from './components/Button'
 import { desktop } from './lib/tauri'
@@ -13,6 +13,7 @@ import { usePythonStream } from './lib/usePythonStream'
 import { MemoryPage } from './pages/Memory'
 import { pressureLabel } from './pages/PressurePanel'
 import { FilesPage } from './pages/Files'
+import { UnlinkedPage } from './pages/Unlinked'
 import { AppsPage } from './pages/Apps'
 import { SettingsPage } from './pages/Settings'
 import { CapturePage } from './pages/Capture'
@@ -27,7 +28,8 @@ const groups = [
     ['/files','文件清理',FolderSearch], ['/files/python','环境清理',Boxes],
     ['/files/large','大文件',HardDrive], ['/files/duplicates','重复文件',Layers2],
     ['/files/ai','AI 资产',Sparkles], ['/files/matrix','空间分布',Layers2],
-    ['/files/quota','目录配额',HardDrive], ['/files/vault','回收站',Trash2],
+    ['/files/quota','目录配额',HardDrive], ['/files/unlinked','已删除仍占用',FileLock2],
+    ['/files/vault','回收站',Trash2],
   ]},
   {label:'应用', links:[['/apps','应用清理',PackageOpen], ['/settings','设置',Settings]]},
 ] as const
@@ -127,6 +129,7 @@ function App() {
     <Route index element={<Navigate replace to="/memory"/>}/>
     <Route path="monitor"><Route path="io" element={<CapturePage/>}/></Route>
     <Route path="memory" element={<MemoryPage/>}/>
+    <Route path="files/unlinked" element={<UnlinkedPage/>}/>
     <Route path="files/:tool?" element={<FilesPage/>}/>
     <Route path="apps" element={<AppsPage/>}/>
     <Route path="settings" element={<SettingsPage/>}/>

@@ -139,7 +139,13 @@ type Scoped = WorkspaceCall & {tool?: Workspace; scope?: string}
 export type FileAi = Scoped & ({id: string} | {group: string})
 export type AiRequest = {mode:'analyze'|'predict'} | {mode:'cleanup'; file:FileAi} | {mode:'process'; key:Key}
 type FileSelection = {groups?: string[]; recommended?: boolean; keep?: 'oldest'|'newest'|'shallowest'; scope?: string; query?: string; minimum?: number}
+export type UnlinkedSnapshot = {
+  scanned:number; skipped:number; limited:boolean; allocated:number
+  files:{id:string; path:string; allocated:number; logical:number
+    holders:{pid:number; created:number|null; name:string; fds:number}[]}[]
+}
 export type Calls = {
+  unlinked_files: [undefined, UnlinkedSnapshot];
   bootstrap: [undefined, Boot]; state: [undefined, DesktopState];
   system_tools: [undefined, Partial<Record<'blktrace'|'filefrag'|'perf'|'fio'|'python3-apt', 'ready'|'missing'|'unusable'>>];
   python_env_start: [{roots?: string[]}, PythonEnvironmentState];
