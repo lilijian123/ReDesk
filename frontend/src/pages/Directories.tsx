@@ -5,6 +5,7 @@ import { Confirm, ErrorNotice, Pagination, Panel, useDesktop, useOperation, Virt
 import type { GrowthEvent, VaultItem, VaultPreview } from '../lib/contracts'
 import { desktop, pickFolder } from '../lib/tauri'
 import { formatBytes } from '../lib/format'
+import { CopyCommand } from '../components/CopyCommand'
 
 const clock = (stamp:number) => new Date(stamp*1000).toLocaleString()
 
@@ -37,7 +38,7 @@ function GrowthTimeline({events, monitored, busy, preview}: {
 type Plan = {kind:'recycle'; value:VaultPreview} | {kind:'restore'|'purge'; value:VaultItem}
 
 export function DirectoryPanel({mode}: {mode:'quota'|'vault'}) {
-  const {state:{directories,memory}} = useDesktop()
+  const {boot,state:{directories,memory}} = useDesktop()
   const selected = memory.selected
   const {run,busy,error} = useOperation()
   const [view,setView] = useState<'quota'|'growth'>('quota')
@@ -94,10 +95,16 @@ export function DirectoryPanel({mode}: {mode:'quota'|'vault'}) {
           setRootId(value.id);setDraft('');setPage(0);setPaths([])
         })}>添加监测</button>
       </div>
-      {selected?.trace?.permission_denied && <p className="warning" role="status">
-        ptrace 权限不足，无法跟踪 {selected.name}（PID {selected.key[0]}）的写入路径。
-        请确认进程属于当前用户，仅让目标进程授权跟踪后在内存监测中重试。目录用量和空间突增仍会记录。
-      </p>}
+      {selected?.trace?.permission_denied && <div>
+        <p className="warning" role="status">
+          ptrace 权限不足，无法跟踪 {selected.name}（PID {selected.key[0]}）的写入路径。
+          目录用量和空间突增仍会记录。
+        </p>
+        {boot.platform==='Linux' && <>
+          <p>先检查 Yama 设置。值为 1 时，同用户的非父进程通常也需要目标进程显式授权；不建议关闭全局保护。</p>
+          <CopyCommand command="sysctl kernel.yama.ptrace_scope"/>
+        </>}
+      </div>}
       {directories.roots.map((item)=><div key={item.id} className="row quota-writers">
         <strong>{item.path}</strong>
         {item.over_bytes>0 && <span className="warning">超限 {formatBytes(item.over_bytes)}</span>}

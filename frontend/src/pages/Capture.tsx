@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { FioExport } from './FioExport'
+import { CopyCommand } from '../components/CopyCommand'
 import { TraceFeaturesCard } from '../components/TraceFeaturesCard'
 import { ErrorNotice, useDesktop, useOperation } from '../components/ui'
 import type { DesktopState, Key, ProcessRow } from '../lib/contracts'
@@ -67,6 +68,7 @@ export function CapturePage() {
   const sessions = state.long_trace.sessions
   const active = sessions.find(item => item.status === 'starting' || item.status === 'running' || item.status === 'stopping')
   const session = sessions.find(item => item.id === sessionId) ?? active ?? sessions[0]
+  const captureError = error || session?.error || ''
   const conversion = session?.export
   const locksForm = busy || Boolean(active)
   const key: Key | undefined = target?.key
@@ -231,7 +233,13 @@ export function CapturePage() {
           })}>{active && active.id !== session?.id ? '停止正在进行的采集' : '停止采集'}</button>
         </div>
       </div>
-      <ErrorNotice error={error || session?.error}/>
+      <ErrorNotice error={captureError}/>
+      {/未找到\s*(blktrace|blkparse)/i.test(captureError) &&
+        <CopyCommand command="sudo apt install blktrace"/>}
+      {/尚未授权块设备采集|sudo: a password is required/.test(captureError) &&
+        <div className="muted">请先在终端执行临时授权，再从同一终端以普通用户启动 ReDesk。
+          <CopyCommand command="sudo -v"/>
+        </div>}
       <p className="muted">转换可在后台运行，可切走再回来查看进度。</p>
       <TraceFeaturesCard features={session?.features}/>
       <div className="capture-exports">

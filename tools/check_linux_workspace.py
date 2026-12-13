@@ -22,6 +22,42 @@ from src.platforms.linux.psi import read_pressure
 from src.platforms.linux.block_trace import mqsim_text, parse_blktrace
 
 
+
+class DesktopFallbackTests(TestCase):
+    def test_optional_tools_status_checks_runtime_not_only_path(self):
+        from src.desktop.system_tools import linux_tool_status
+        paths = {'filefrag': '/usr/sbin/filefrag', 'perf': '/usr/bin/perf', 'fio': '/usr/bin/fio'}
+        def probe(command, **kwargs):
+            return SimpleNamespace(returncode=int(command[0] == '/usr/bin/perf'))
+        with patch('src.desktop.system_tools.shutil.which', side_effect=paths.get), \
+             patch('src.desktop.system_tools.subprocess.run', side_effect=probe) as run:
+            self.assertEqual(linux_tool_status(), {
+                'blktrace': 'missing', 'filefrag': 'ready', 'perf': 'unusable',
+                'fio': 'ready', 'python3-apt': 'ready',
+            })
+            self.assertTrue(all(call.kwargs['timeout'] <= 2 for call in run.call_args_list))
+
+    def test_blktrace_without_blkparse_not_ready_and_probe_timeout(self):
+        from src.desktop.system_tools import linux_tool_status
+        with patch('src.desktop.system_tools.shutil.which', side_effect=lambda name: None if name == 'blkparse' else name), \
+             patch('src.desktop.system_tools.subprocess.run', side_effect=subprocess.TimeoutExpired('probe', 2)):
+            tools = linux_tool_status()
+        self.assertEqual(tools['blktrace'], 'unusable')
+        self.assertEqual(tools['perf'], 'unusable')
+
+    def test_ai_distinguishes_network_timeout_without_leaking_details(self):
+        from urllib.error import URLError
+        from src.desktop.ai import AiService
+        for failure in (TimeoutError('private address'), URLError(TimeoutError('private address'))):
+            with self.subTest(failure=type(failure).__name__):
+                service = AiService()
+                with patch('src.desktop.ai.urllib.request.build_opener') as opener:
+                    opener.return_value.open.side_effect = failure
+                    service._run(0, {}, 'test-key', None, False, False)
+                self.assertEqual(service.state()['error'], 'DeepSeek 请求超时，请检查网络后重试。')
+                self.assertFalse(service.state()['busy'])
+
+
 @skipUnless(sys.platform == 'linux', 'Linux integration')
 class LinuxWorkspaceTests(TestCase):
     @skipUnless(os.environ.get('REDESK_NATIVE_SCANNER'), '需要已构建的 Rust 扫描器')

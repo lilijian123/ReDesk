@@ -1,3 +1,4 @@
+import { CopyCommand } from '../components/CopyCommand'
 import { lazy, Suspense, useState, useEffect, useRef, type CSSProperties, type FormEvent } from 'react'
 import { keepPreviousData, queryOptions, useQueries, useQuery } from '@tanstack/react-query'
 import { Cpu } from 'lucide-react'
@@ -112,6 +113,14 @@ function RuleDrawer({close}: {close:()=>void}) {
       <button className="primary" disabled={busy}>保存规则</button>
     </form> : <button disabled={busy} onClick={()=>setEditing('new')}>新增规则</button>}
   </dialog>
+}
+
+function CgroupHelp() {
+  return <details>
+    <summary>排查 cgroup v2 委派</summary>
+    <p>先核对 cgroup 版本和当前进程所处的子树。若未获委派，请让管理员提供 systemd Delegate=yes 或专用委派子树，再设置 REDESK_CGROUP_ROOT 后重启。不要用 sudo 启动整个应用。</p>
+    <CopyCommand command="stat -fc %T /sys/fs/cgroup; cat /proc/self/cgroup"/>
+  </details>
 }
 
 type SuggestedLimit = Extract<AiAction, {limits:ProcessLimits}>
@@ -279,6 +288,8 @@ export function MemoryPage() {
     <PressurePanel platform={boot.platform} sample={memory.pressure} guard={control.pressure_guard}
       reason={control.capabilities.memory ? undefined : control.capabilities.reason} selectedName={selected?.name} selectedKey={selected?.key}
       recommendation={suggestion?.kind==='low_priority'&&selected ? {name:selected.name, id:location.key} : undefined}/>
+    {boot.platform==='Linux' && control.capabilities.reason &&
+      !(control.capabilities.cpu && control.capabilities.memory && control.capabilities.io) && <CgroupHelp/>}
     {boot.platform==='Linux' && <button onClick={()=>setRulesOpen(true)}>管理限额规则</button>}
     {rulesOpen && <RuleDrawer close={()=>setRulesOpen(false)}/>}
     <div className="columns memory-columns"><Panel title="进程">

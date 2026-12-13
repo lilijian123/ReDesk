@@ -1,9 +1,44 @@
 import { useState, type FormEvent } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { CopyCommand } from '../components/CopyCommand'
 import { ErrorNotice, Panel, useDesktop, useOperation } from '../components/ui'
 import { desktop } from '../lib/tauri'
 import type { Boot, Calls } from '../lib/contracts'
 import type { Theme } from '../lib/store'
+
+const optionalTools = [
+  ['blktrace','blktrace','块 I/O 采集（含 blkparse）'],
+  ['filefrag','e2fsprogs','ext4 文件块映射'],
+  ['perf','linux-tools-generic','进程树块 I/O 采集'],
+  ['fio','fio','fio 配置校验与回放'],
+  ['python3-apt','python3-apt','APT 依赖查询'],
+] as const
+const toolStates = {ready:'已就绪',missing:'未安装',unusable:'已安装但不可用'}
+
+function SystemTools() {
+  const tools = useQuery({queryKey:['system-tools'],queryFn:()=>desktop('system_tools'),retry:false,staleTime:30000})
+  return <Panel title="系统能力自检">
+    <p className="muted">这些工具均为可选项。已就绪仅表示通过工具检测，不代表已授权采集或当前内核支持该功能。</p>
+    <button type="button" disabled={tools.isFetching} onClick={()=>void tools.refetch()}>重新检测</button>
+    {tools.isFetching && <p role="status">正在检测可选工具…</p>}
+    <ErrorNotice error={tools.error}/>
+    {tools.data && <ul className="stack">
+      {optionalTools.map(([name,pkg,use])=>{
+        const status = tools.data?.[name]
+        return <li key={name}>
+          <strong>{name} · {status ? toolStates[status] : '未检测'}</strong> · {use}
+          {status==='missing' && <div><CopyCommand command={'sudo apt install '+pkg}/></div>}
+          {status==='unusable' && name==='perf' && <div>
+            <p>需要与当前内核匹配的 perf；WSL 内核不一定有对应的 Ubuntu 软件包。</p>
+            <CopyCommand command="uname -r; perf --version"/>
+          </div>}
+          {status==='unusable' && name==='blktrace' && <div><CopyCommand command="command -v blktrace blkparse"/></div>}
+        </li>
+      })}
+    </ul>}
+    <p className="muted">安装命令适用于 Debian / Ubuntu，不会自动执行。</p>
+  </Panel>
+}
 
 export function SettingsPage() {
   const {boot,state:{demo}} = useDesktop()
@@ -38,6 +73,7 @@ export function SettingsPage() {
         <button className="primary" disabled={busy||theme===boot.theme}>保存外观</button>
       </form>
     </Panel>
+    {boot.platform==='Linux' && <SystemTools/>}
     {boot.platform==='Linux' && <Panel title="长时采集">
       <form className="row" onSubmit={(event)=>save(event,{
         long_trace_min_free_mib:Number(new FormData(event.currentTarget).get('min_free_mib')),

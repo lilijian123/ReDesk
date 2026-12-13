@@ -22,7 +22,9 @@
 .scan-filters input { flex:1 1 12rem; }
 .scan-filters select { min-width:0;max-width:14rem; }
 .file-results-grid { grid-template-columns:minmax(0,1fr) clamp(11rem,16vw,14rem); }
-.scan-table-scroll { max-height:53vh; }
+.scroll-frame.scan-table-frame { overflow:visible; }
+.scan-table-scroll { max-height:53vh;max-height:clamp(8rem,calc(100dvh - 12rem),53dvh);border-radius:inherit; }
+.scan-table-scroll:focus-visible { outline:2px solid var(--accent);outline-offset:2px; }
 .scan-table-scroll:has(.scan-empty) { min-height:13rem; }
 .scan-table { width:100%;border-collapse:collapse;font-size:.83rem;text-align:left; }
 .scan-table thead { position:sticky;top:0;background:var(--status);z-index:1; }

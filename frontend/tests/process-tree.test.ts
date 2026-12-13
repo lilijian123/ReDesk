@@ -22,7 +22,7 @@ it('折叠时立即隐藏所有子孙进程，轮询后保持折叠，再次点�
   const host = document.body.appendChild(document.createElement('div'))
   const root = createRoot(host)
   const client = new QueryClient({defaultOptions:{queries:{retry:false,gcTime:Infinity}}})
-  const data = {boot:{platform:'Linux'},state:{memory:{selected:null},control:{capabilities:{},pressure_guard:null}}} as unknown as NonNullable<React.ContextType<typeof DesktopContext>>
+  const data = {boot:{platform:'Linux'},state:{memory:{selected:null},control:{capabilities:{memory:false,reason:'未配置 REDESK_CGROUP_ROOT'},pressure_guard:null}}} as unknown as NonNullable<React.ContextType<typeof DesktopContext>>
   const parent = {id:'7:1',key:[7,1],name:'父进程',depth:0,has_children:true,ancestor_keys:[]}
   const child = {id:'8:2',key:[8,2],name:'子进程',depth:1,has_children:true,ancestor_keys:[[7,1]]}
   const grandchild = {id:'9:3',key:[9,3],name:'孙进程',depth:2,has_children:false,ancestor_keys:[[7,1],[8,2]]}
@@ -45,6 +45,8 @@ it('折叠时立即隐藏所有子孙进程，轮询后保持折叠，再次点�
     })
     await act(async()=>{await vi.advanceTimersByTimeAsync(10)})
     expect(labels()).toEqual(['父进程','子进程','孙进程','另一个进程'])
+    expect(host.textContent).toContain('排查 cgroup v2 委派')
+    expect(host.querySelector('.command-copy code')?.textContent).toBe('stat -fc %T /sys/fs/cgroup; cat /proc/self/cgroup')
 
     await act(async()=>{toggle().click()})
     expect(toggle().getAttribute('aria-expanded')).toBe('false')

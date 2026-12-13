@@ -70,6 +70,11 @@ class DesktopApi:
             return {'ok': False, 'error': message[:1500]}
 
     def _dispatch(self, action, data):
+        if action == 'system_tools':
+            if system.NAME != 'Linux':
+                return {}
+            from .system_tools import linux_tool_status
+            return linux_tool_status()
         if action == 'bootstrap':
             return {**self._settings.public(), 'platform': system.NAME,
                     'can_disk_scan': system.HAS_DISK_SCAN, 'can_force_stop': getattr(system, 'CAN_FORCE_STOP', False),

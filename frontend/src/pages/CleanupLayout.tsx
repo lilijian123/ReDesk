@@ -50,8 +50,8 @@ export function CleanupTable<T>({rows, columns, sorting, onSortingChange, empty}
 }) {
   const table = useReactTable({data:rows, columns, getCoreRowModel:getCoreRowModel(), manualSorting:true,
     state:{sorting:sorting ?? []}, onSortingChange, enableSortingRemoval:false, enableMultiSort:false})
-  return <div className="scroll-frame">
-    <div className="scan-table-scroll">
+  return <div className="scroll-frame scan-table-frame">
+    <div className="scan-table-scroll" role="region" aria-label="扫描结果表格" tabIndex={0}>
     <table className="scan-table">
       <thead>{table.getHeaderGroups().map((group)=><tr key={group.id}>{group.headers.map((header)=>{
         const direction = header.column.getIsSorted()

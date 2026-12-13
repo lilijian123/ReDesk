@@ -118,8 +118,12 @@ class AiService:
                 error.close()
         except ValueError as error:
             self._finish(generation, error=str(error))
-        except (OSError, RuntimeError):
-            self._finish(generation, error='DeepSeek 请求未完成，请检查网络后重试。')
+        except (OSError, RuntimeError) as error:
+            reason = error.reason if isinstance(error, urllib.error.URLError) else error
+            if isinstance(reason, TimeoutError):
+                self._finish(generation, error='DeepSeek 请求超时，请检查网络后重试。')
+            else:
+                self._finish(generation, error='DeepSeek 请求未完成，请检查网络后重试。')
         finally:
             if response is not None: response.close()
             with self._lock:

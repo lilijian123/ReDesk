@@ -141,6 +141,7 @@ export type AiRequest = {mode:'analyze'|'predict'} | {mode:'cleanup'; file:FileA
 type FileSelection = {groups?: string[]; recommended?: boolean; keep?: 'oldest'|'newest'|'shallowest'; scope?: string; query?: string; minimum?: number}
 export type Calls = {
   bootstrap: [undefined, Boot]; state: [undefined, DesktopState];
+  system_tools: [undefined, Partial<Record<'blktrace'|'filefrag'|'perf'|'fio'|'python3-apt', 'ready'|'missing'|'unusable'>>];
   python_env_start: [{roots?: string[]}, PythonEnvironmentState];
   python_env_cancel: [undefined, PythonEnvironmentState];
   python_env_rows: [Pagination & {kind?: string; sort?: string; descending?: boolean}, Page<PythonEnvironmentRow>];

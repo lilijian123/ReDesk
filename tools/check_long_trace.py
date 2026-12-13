@@ -18,7 +18,8 @@ from src.platforms.linux.trace_features import QueueDepth, TraceFeatures
 from src.platforms.linux import collector
 from src.platforms.linux.identity import _clock
 from src.platforms.linux.native_monitor import Worker, available
-from src.platforms.linux.long_trace import LongTraceService, NativeRecords, _capture, _export, _ingest_export, _write_state
+from src.platforms.linux.long_trace import (LongTraceService, NativeRecords, _capture, _export,
+                                            _ingest_export, _write_state, capture_target)
 from src.platforms.linux.block_trace import mqsim_text
 from src.platforms.linux.long_trace_records import export_mqsim, extract_fio_profile, render_fio
 
@@ -238,6 +239,32 @@ def test_output_directories():
             launch.assert_called_once()
 
 
+def test_output_rejects_unsafe_home():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        service = LongTraceService(root / 'config')
+        restricted = root / 'read-only'
+        restricted.mkdir(mode=0o500)
+        alias = root / 'link-to-home'
+        alias.symlink_to('/home')
+        paths = ['/', '/home', str(alias)]
+        if not os.access(restricted, os.W_OK):
+            paths.append(str(restricted))  # root 可绕过 0500
+        with (patch('src.platforms.linux.long_trace.stat.S_ISBLK', return_value=True),
+              patch('src.platforms.linux.long_trace._launch') as launch):
+            for home in paths:
+                with patch.dict(os.environ, {'HOME': home}):
+                    for path in ('', home):
+                        try:
+                            service.start(None, None, ['/dev/null'], path, {})
+                        except ValueError as error:
+                            assert '无写入权限' in str(error) and 'Errno' not in str(error)
+                        else:
+                            raise AssertionError('不应向系统目录或只读目录写入采集结果')
+        launch.assert_not_called()
+        assert not service.root.exists() and not list(restricted.iterdir())
+
+
 def test_collector():
     with (patch.object(Path, 'is_dir', return_value=True),
           patch.object(Path, 'is_symlink', return_value=False),
@@ -306,6 +333,24 @@ def test_live_capture_target():
             assert state['status'] == 'stopped' and state['target_alive']
 
 
+def test_capture_identity_units():
+    pid = os.getpid()
+    epoch, hz = _clock()
+    ticks = int(Path('/proc/self/stat').read_bytes().rsplit(b')', 1)[1].split()[19])
+    created = epoch + ticks / hz
+    key = json.loads(json.dumps([pid, created]))
+    assert capture_target(*key)[1:] == (created, ticks)
+    assert capture_target(pid, None)[1:] == (created, ticks)
+    for supplied in (created + 1/hz, ticks, created * 1000, str(created)):
+        try:
+            capture_target(pid, supplied)
+        except ValueError:
+            continue
+        raise AssertionError(f'不应接受旧进程或错误的时间单位：{supplied}')
+    with patch('subprocess.check_output', return_value='{"blockdevices": []}'):
+        assert DesktopApi._long_trace_devices(key) == []
+
+
 def test_disk_guard():
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
@@ -350,8 +395,10 @@ def main():
     test_fio_profile_filters_device_and_orders_requests()
     test_open_capture_folder()
     test_output_directories()
+    test_output_rejects_unsafe_home()
     test_collector()
     test_live_capture_target()
+    test_capture_identity_units()
     test_disk_guard()
     first = record(30, 96, 1, 8 << 20, b'data')
     second = record(10, 48, 2, 8 << 20)
