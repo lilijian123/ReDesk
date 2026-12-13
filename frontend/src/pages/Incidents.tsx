@@ -33,7 +33,7 @@ function ReplayDetail({event}: {event:ReplayIncident}) {
     <div className="row">
       <strong>{eventName(event)} · {clock(event.timestamp)}</strong>
       {event.pending && <span className="datum" role="status">仍在记录</span>}
-      {event.growth && <span className="muted" title={event.growth.path}>{event.growth.path} · +{formatBytes(event.growth.growth_bytes)}</span>}
+      {event.growth && <span className="muted diag-path" title={event.growth.path}>{event.growth.path} · +{formatBytes(event.growth.growth_bytes)}</span>}
     </div>
     {frame ? <>
       <div style={{height:215,minWidth:0}} role="img" aria-label="内存和 I/O 压力 PSI 曲线">
@@ -55,13 +55,13 @@ function ReplayDetail({event}: {event:ReplayIncident}) {
           if (playing&&current<last) setPlaying(false)
           else {if(current>=last)setPosition(0);setPlaying(true)}
         }}>{playing&&current<last?<Pause size={16}/>:<Play size={16}/>}</button>
-        <input aria-label="回放进度" type="range" min={0} max={Math.max(0,last)} value={current} onChange={(e)=>seek(Number(e.target.value))}/>
+        <input className="diag-scrubber" aria-label="回放进度" aria-valuetext={offsetLabel(frame.timestamp,event.timestamp)} type="range" min={0} max={Math.max(0,last)} value={current} onChange={(e)=>seek(Number(e.target.value))}/>
         <button type="button" onClick={()=>seek(nearby(event.samples,event.timestamp))}>事件点</button>
         <span className="datum">{offsetLabel(frame.timestamp,event.timestamp)}</span>
       </div>
       <div className="row">
-        <span className="datum">内存 PSI <strong>{frame.memory==null?'—':frame.memory.toFixed(1)+'%'}</strong></span>
-        <span className="datum">I/O PSI <strong>{frame.io==null?'—':frame.io.toFixed(1)+'%'}</strong></span>
+        <span className="datum diag-legend">内存 PSI <strong>{frame.memory==null?'—':frame.memory.toFixed(1)+'%'}</strong></span>
+        <span className="datum diag-legend" data-series="io">I/O PSI <strong>{frame.io==null?'—':frame.io.toFixed(1)+'%'}</strong></span>
       </div>
       <section aria-label="同期写入进程">
         <h3>同期写入 · 最近采样区间</h3>
@@ -93,7 +93,7 @@ export function IncidentsPage() {
       {query.isPending ? <p role="status">正在读取…</p> : !query.data?.supported && !query.error ?
         <p className="muted">当前环境未启用 Linux 原生监测。</p> : !items.length ?
         <p className="muted">本次运行暂无异常。检测到内存压力或监测目录突增时会在此出现。</p> :
-        <div className="row" aria-label="选择事件">{items.map(item=><button key={item.id} type="button" aria-pressed={item.id===event?.id}
+        <div className="diag-event-list" role="group" aria-label="选择事件">{items.map(item=><button key={item.id} type="button" aria-pressed={item.id===event?.id}
           onClick={()=>setSelected(item.id)}>{eventName(item)} · {clock(item.timestamp)}</button>)}</div>}
     </Panel>
     {event && <Panel title="事件回放"><ReplayDetail key={event.id} event={event}/></Panel>}

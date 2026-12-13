@@ -19,6 +19,7 @@ import { AppsPage } from './pages/Apps'
 import { SettingsPage } from './pages/Settings'
 import { CapturePage } from './pages/Capture'
 import './react.css'
+import './pages/diagnostics.css'
 
 const client = new QueryClient({defaultOptions:{queries:{retry:false, staleTime:1000, refetchOnWindowFocus:false}}})
 const groups = [

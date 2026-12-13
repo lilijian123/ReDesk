@@ -79,6 +79,7 @@ export function DirectoryPanel({mode}: {mode:'quota'|'vault'}) {
         <button aria-pressed={view==='growth'} onClick={()=>setView('growth')}>空间突增时间线</button>
       </div>
       {view==='growth' ? <>
+        <Link className="diag-link" to="/monitor/incidents">在异常回放中查看同期压力</Link>
         <ErrorNotice error={growth.error||growth.data?.error}/>
         {growth.isPending ? <p role="status">正在读取空间突增账本</p> :
           <GrowthTimeline events={growth.data?.events??[]} monitored={new Set(directories.roots.map((item)=>item.id))}
