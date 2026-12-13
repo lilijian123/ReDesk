@@ -2,6 +2,7 @@
 from pathlib import Path
 from shutil import which
 import json
+import os
 import sqlite3
 import struct
 import subprocess
@@ -164,6 +165,43 @@ def test_fio_profile_filters_device_and_orders_requests():
         raise AssertionError('Unsafe fio job path was accepted')
 
 
+def test_output_directories():
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'XDG_DATA_HOME': tmp}):
+        root = Path(tmp)
+        service = LongTraceService(root / 'config')
+        other = root / 'other'
+        other.mkdir()
+        volumes = [SimpleNamespace(device='/dev/sda1', mountpoint=path, opts='rw')
+                   for path in ('/', '/home', str(other))]
+        with (patch('psutil.disk_partitions', return_value=volumes),
+              patch('src.platforms.linux.block_trace._disk_node', return_value=Path('/dev/sda'))):
+            output = service.output_directories(['/dev/sda'])
+            assert output['alternate'] is None
+            assert service.output_directories(['/dev/sdb'])['alternate'] == str(other)
+        default = root / 'redesk/traces'
+        assert output['directory'] == str(default)
+        (default / 'probe').write_bytes(b'ok')
+
+        with (patch('src.platforms.linux.long_trace.stat.S_ISBLK', return_value=True),
+              patch('src.platforms.linux.long_trace._launch') as launch,
+              patch('src.platforms.linux.long_trace.shutil.disk_usage', return_value=SimpleNamespace(free=4*2**30)),
+              patch('src.platforms.linux.long_trace.Path.is_file', return_value=True)):
+            with patch('os.access', return_value=False):
+                for path in ('/home', str(other), str(root / 'missing')):
+                    try:
+                        service.start(None, None, ['/dev/null'], path, {})
+                    except ValueError as error:
+                        assert path in str(error)
+                        assert ('不存在' if path.endswith('missing') else '无写入权限') in str(error)
+                    else:
+                        raise AssertionError('不应在无效目录启动采集')
+            launch.assert_not_called()
+            assert not service.state()['sessions']
+            session = service.start(None, None, ['/dev/null'], '', {})['sessions'][0]
+            assert Path(session['directory']).parent == default
+            launch.assert_called_once()
+
+
 def test_disk_guard():
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
@@ -206,6 +244,7 @@ def main():
     test_features_are_bounded_and_count_the_complete_stream()
     test_queue_depth_weights_time_and_uses_one_start_stage_per_device()
     test_fio_profile_filters_device_and_orders_requests()
+    test_output_directories()
     test_disk_guard()
     first = record(30, 96, 1, 8 << 20, b'data')
     second = record(10, 48, 2, 8 << 20)

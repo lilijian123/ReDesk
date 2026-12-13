@@ -31,7 +31,7 @@ export function useOperation() {
       setBusy(false)
     }
   }
-  return {busy, run, error}
+  return {busy, run, error, clearError: () => setError('')}
 }
 
 export function ErrorNotice({error}: {error?: unknown}) {

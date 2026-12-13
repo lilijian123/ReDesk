@@ -75,6 +75,20 @@ def _fio_profile(raw, revision, number, pid, cutoff, depth):
     return extract_fio_profile(raw, number, pid, cutoff, measured)
 
 
+def _output_directory(path):
+    try:
+        destination = path.resolve(strict=True)
+    except (FileNotFoundError, NotADirectoryError):
+        raise ValueError(f'输出目录 {path} 不存在，请选择已有目录') from None
+    except PermissionError:
+        raise ValueError(f'无法访问目录 {path}，请更换为个人目录或可写分区') from None
+    if not destination.is_dir():
+        raise ValueError(f'{destination} 不是目录，请选择文件夹')
+    if destination in (Path('/'), Path('/home')) or not os.access(destination, os.W_OK | os.X_OK):
+        raise ValueError(f'目录 {destination} 无写入权限，请更换为个人目录或可写分区')
+    return destination
+
+
 class LongTraceService:
     def __init__(self, settings_dir=None):
         config = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config'))
@@ -99,6 +113,34 @@ class LongTraceService:
                     state['export'].update(status='failed', error='转换进程意外退出，可继续转换')
             sessions.append({key: value for key, value in state.items() if not key.startswith('_')})
         return {'sessions': sorted(sessions, key=lambda item: item['started_at'], reverse=True)}
+
+    @staticmethod
+    def output_directories(devices):
+        from .block_trace import _disk_node
+
+        home = Path.home()
+        data = Path(os.environ.get('XDG_DATA_HOME', ''))
+        default = (data if data.is_absolute() else home / '.local/share') / 'redesk/traces'
+        try:
+            default.mkdir(parents=True, exist_ok=True, mode=0o700)
+            default = _output_directory(default)
+        except (OSError, ValueError):
+            default = _output_directory(home)
+
+        result = {'directory': str(default), 'alternate': None}
+        if devices:
+            for volume in psutil.disk_partitions():
+                mount = Path(volume.mountpoint)
+                if not volume.device.startswith('/dev/') or 'ro' in volume.opts.split(','):
+                    continue
+                try:
+                    candidate = _output_directory(mount)
+                    if candidate != default and str(_disk_node(candidate)) not in devices:
+                        result['alternate'] = str(candidate)
+                        break
+                except (OSError, ValueError):
+                    continue
+        return result
 
     def start(self, pid, created, devices, directory, options, *, minimum_free_bytes=None):
         from fcntl import LOCK_EX, flock
@@ -135,11 +177,10 @@ class LongTraceService:
                 raise ValueError(f'{node} 不是受支持的块设备')
             major, minor = os.major(info.st_rdev), os.minor(info.st_rdev)
             device_numbers[str(path)] = major << 20 | minor
-        if not isinstance(directory, str) or not directory.strip():
+        if not isinstance(directory, str):
             raise ValueError('请选择原始采集文件的保存目录')
-        destination = Path(directory).expanduser().resolve(strict=True)
-        if not destination.is_dir():
-            raise ValueError('请选择原始采集文件的保存目录')
+        destination = (_output_directory(Path(directory).expanduser()) if directory.strip()
+                       else Path(self.output_directories([])['directory']))
         free = shutil.disk_usage(destination).free
         if free <= options['min_free_bytes']:
             raise ValueError('保存目录所在分区的空间低于停止阈值')
@@ -152,7 +193,10 @@ class LongTraceService:
                 raise ValueError('已有长期采集正在运行')
             identifier = uuid4().hex
             directory = destination / f'redesk-trace-{identifier}'
-            directory.mkdir(mode=0o700)
+            try:
+                directory.mkdir(mode=0o700)
+            except OSError as error:
+                raise ValueError(f'无法在目录 {destination} 创建采集文件夹，请检查写入权限和剩余空间') from error
             state_path = self._path(identifier)
             now = time.time()
             state = {

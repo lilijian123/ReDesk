@@ -57,11 +57,11 @@ function ThroughputChart({session, metric}: {session?: Session; metric: 'bytes'|
 export function CapturePage() {
   const {boot,state} = useDesktop()
   const minimumMiB = boot.long_trace_min_free_mib
-  const {busy, run, error} = useOperation()
+  const {busy, run, error, clearError} = useOperation()
   const [search, setSearch] = useState('')
   const [target, setTarget] = useState<Pick<ProcessRow, 'key' | 'name'> | null>(state.memory.selected)
   const [pickedDevices, setPickedDevices] = useState<string[] | null>(null)
-  const [directory, setDirectory] = useState('')
+  const [customDirectory, setCustomDirectory] = useState<string | null>(null)
   const [sessionId, setSessionId] = useState('')
   const [metric, setMetric] = useState<'bytes'|'count'>('bytes')
   const sessions = state.long_trace.sessions
@@ -75,6 +75,10 @@ export function CapturePage() {
   const available = useQuery({queryKey: ['capture-block-devices', key],
     queryFn: () => desktop('long_trace_devices', key ? {key} : {})})
   const devices = pickedDevices ?? available.data?.filter(item => item.suggested).map(item => item.path) ?? []
+  const output = useQuery({queryKey: ['capture-output', devices],
+    queryFn: () => desktop('long_trace_output', {devices})})
+  const directory = customDirectory ?? output.data?.directory ?? ''
+  const alternate = output.data?.alternate
   const addable = available.data?.filter(item => !devices.includes(item.path)) ?? []
   const elapsed = session?.started_at == null ? 0 : (session.ended_at ?? Date.now() / 1000) - session.started_at
   const events = (session?.read_count ?? 0) + (session?.write_count ?? 0)
@@ -84,6 +88,11 @@ export function CapturePage() {
   const rawRate = active && activeElapsed > 0 ? active.bytes_written / activeElapsed : 0
   const timeToReserve = active?.free_bytes != null && rawRate > 0
     ? Math.max(0, active.free_bytes - (active.options.min_free_bytes ?? minimumMiB * 1024 ** 2)) / rawRate : null
+
+  function setDirectory(path: string | null) {
+    clearError()
+    setCustomDirectory(path)
+  }
 
   function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -145,6 +154,13 @@ export function CapturePage() {
                 if (typeof value === 'string') setDirectory(value)
               })}>浏览</button>
             </div>
+            {alternate && directory !== alternate &&
+              <button type="button" title={alternate} onClick={() => setDirectory(alternate)}>
+                使用其他磁盘上的可写目录
+              </button>}
+            {customDirectory !== null && output.data &&
+              <button type="button" onClick={() => setDirectory(null)}>恢复默认目录</button>}
+            <ErrorNotice error={output.error}/>
           </div>
         </div>
         <div className="capture-options">

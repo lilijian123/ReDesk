@@ -166,6 +166,7 @@ class DesktopApi:
             operations = {'long_trace_stop': self._long_trace.stop,
                           'long_trace_convert': self._long_trace.convert,
                           'long_trace_devices': self._long_trace_devices,
+                          'long_trace_output': self._long_trace.output_directories,
                           'long_trace_open': self._long_trace_open,
                           'long_trace_fio_profile': self._long_trace.fio_profile,
                           'long_trace_fio_text': self._long_trace.fio_text}

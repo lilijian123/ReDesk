@@ -163,6 +163,7 @@ export type Calls = {
   process_limit_rule_delete: [{id: string}, null];
   process_limit_clear: [{key: Key; confirmed: true}, DesktopState['control']];
   long_trace_devices: [{key?:Key}, {path:string; label:string; suggested:boolean}[]];
+  long_trace_output: [{devices:string[]}, {directory:string; alternate:string|null}];
   long_trace_start: [{pid:number|null; created:number|null; devices:string[]; directory:string; options:LongTraceOptions}, LongTraceState];
   long_trace_stop: [{id:string}, LongTraceState];
   long_trace_convert: [{id:string}, LongTraceState];
