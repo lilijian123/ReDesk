@@ -231,6 +231,23 @@ GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1 ./run.sh
 
 DeepSeek 文件解读只发送名称、路径、大小、修改时间和分类风险依据。用户主目录在路径示例中缩写为 `~`，文件内容留在本机。进程预测使用 RSS、CPU、I/O、可用趋势样本、cgroup 和 PSI，命令行仅包含可执行文件名和选项名。预测依赖采样范围，可执行建议需要用户核对并确认。API Key 加密保存在应用配置目录。
 
+### 长时采集文件保存在哪里
+
+每次点击「开始采集」，ReDesk 都会在输出目录下新建一个独立的会话目录。默认输出位置是当前用户的主目录。下面以同时采集 `/dev/sdd` 和 `/dev/sdc` 为例，实际目录名和设备名因会话而异。
+
+```text
+/home/用户名/
+└── redesk-trace-4596206f.../
+    ├── capture.blktrace    原始二进制轨迹，包含所选设备的事件
+    ├── collector.log       采集器运行日志
+    ├── sdd.trace           /dev/sdd 的 MQSim 五列文本
+    └── sdc.trace           /dev/sdc 的 MQSim 五列文本
+```
+
+「打开原始目录」和「打开 MQSim 目录」都指向该会话目录。WSL 优先使用 Windows 文件资源管理器，Linux 桌面依次尝试 `xdg-open` 和 `gio open`。Ubuntu 可安装 `xdg-utils` 并配置默认文件管理器。
+
+`capture.blktrace` 用文本编辑器打开会显示乱码。进入会话目录后，可用 `blkparse -i - < capture.blktrace | less` 查看事件。点击「转换为 MQSim」后，只有匹配到可导出读写请求的设备才会生成对应的 `.trace` 文件。指定 PID 时，原始文件有数据也可能没有匹配该主线程的请求。
+
 ### 采集护栏、队列深度与导出格式
 
 长时采集默认预留 2048 MiB，可在设置中调整。采集进程检查输出分区，当可用空间降至预留阈值时自动停止，并在会话中显示原因。建议将追踪文件写到另一块磁盘，以减少采集对目标设备的影响。指定 PID 的长时分析只归集能复核身份的主线程请求，原始文件仍保留所选设备的请求。

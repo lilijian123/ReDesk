@@ -12,6 +12,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from src.desktop.api import DesktopApi
 from src.desktop.settings import DesktopSettings
 from src.platforms.linux.trace_features import QueueDepth, TraceFeatures
 from src.platforms.linux import collector
@@ -168,6 +169,38 @@ def test_fio_profile_filters_device_and_orders_requests():
         raise AssertionError('Unsafe fio job path was accepted')
 
 
+def test_open_capture_folder():
+    with tempfile.TemporaryDirectory(prefix='采集 目录 ') as folder:
+        output = Path(folder) / 'sdd.trace'
+        output.touch()
+        session = {'id': 'test', 'directory': folder, 'export': {'path': str(output)}}
+        service = SimpleNamespace(state=lambda: {'sessions': [session]})
+        api = SimpleNamespace(_long_trace=service)
+        with (patch.dict(os.environ, {'WSL_DISTRO_NAME': 'Ubuntu'}),
+              patch('subprocess.check_output', return_value='D:\\采集 目录\n') as convert,
+              patch('subprocess.Popen') as launch):
+            for kind in ('raw', 'mqsim'):
+                assert DesktopApi._long_trace_open(api, 'test', kind) == {'path': folder}
+                assert convert.call_args.args[0] == ['wslpath', '-w', folder]
+                assert launch.call_args.args[0] == ['explorer.exe', 'D:\\采集 目录']
+        with (patch.dict(os.environ, {'WSL_DISTRO_NAME': ''}),
+              patch('os.uname', return_value=SimpleNamespace(release='linux')),
+              patch('subprocess.Popen') as launch):
+            launch.return_value.wait.return_value = 0
+            DesktopApi._long_trace_open(api, 'test', 'raw')
+            assert launch.call_args.args[0] == ['xdg-open', folder]
+            launch.side_effect = [FileNotFoundError(), launch.return_value]
+            DesktopApi._long_trace_open(api, 'test', 'mqsim')
+            assert launch.call_args.args[0] == ['gio', 'open', folder]
+            launch.side_effect = FileNotFoundError()
+            try:
+                DesktopApi._long_trace_open(api, 'test', 'raw')
+            except ValueError as error:
+                assert folder in str(error) and 'xdg-utils' in str(error)
+            else:
+                raise AssertionError('缺少文件管理器时应提示手动打开目录')
+
+
 def test_output_directories():
     with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'HOME': tmp}):
         root = Path(tmp)
@@ -315,6 +348,7 @@ def main():
     test_features_are_bounded_and_count_the_complete_stream()
     test_queue_depth_weights_time_and_uses_one_start_stage_per_device()
     test_fio_profile_filters_device_and_orders_requests()
+    test_open_capture_folder()
     test_output_directories()
     test_collector()
     test_live_capture_target()

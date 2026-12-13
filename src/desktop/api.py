@@ -1,7 +1,9 @@
 """本地网页唯一业务入口；只公开白名单动作，不公开内部服务或凭据。"""
 import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 import threading
 
 import psutil
@@ -268,12 +270,33 @@ class DesktopApi:
             raise ValueError('输出尚未生成')
         path = Path(location)
         folder = path if kind == 'raw' or path.is_dir() else path.parent
-        try:
-            subprocess.Popen(['/usr/bin/xdg-open', str(folder)], stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        except FileNotFoundError as error:
-            raise ValueError('系统缺少 xdg-open，无法打开输出目录') from error
-        return {'path': str(folder)}
+        if not folder.is_dir():
+            raise ValueError(f'找不到输出目录 {folder}')
+
+        # PyInstaller 的私有动态库不应传给系统文件管理器。
+        env = os.environ.copy()
+        if getattr(sys, 'frozen', False):
+            env['LD_LIBRARY_PATH'] = env.get('LD_LIBRARY_PATH_ORIG', '')
+        options = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       env=env, start_new_session=True)
+        if os.environ.get('WSL_DISTRO_NAME') or 'microsoft' in os.uname().release.lower():
+            try:
+                windows_path = subprocess.check_output(
+                    ['wslpath', '-w', str(folder)], text=True, stderr=subprocess.DEVNULL, env=env, timeout=3)
+                # Explorer 成功打开目录时也可能返回 1。
+                subprocess.Popen(['explorer.exe', windows_path.rstrip('\n')], **options)
+                return {'path': str(folder)}
+            except (OSError, subprocess.SubprocessError):
+                pass
+        for command in (['xdg-open', str(folder)], ['gio', 'open', str(folder)]):
+            try:
+                if subprocess.Popen(command, **options).wait(timeout=1) == 0:
+                    return {'path': str(folder)}
+            except subprocess.TimeoutExpired:
+                return {'path': str(folder)}
+            except OSError:
+                continue
+        raise ValueError(f'无法打开目录 {folder}，请手动打开。Linux 请安装 xdg-utils 和文件管理器，WSL 请检查 Windows 互操作。')
 
     def _demo(self, enabled):
         with self._lock:
