@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter } from 'react-router'
 import { expect, it, vi } from 'vitest'
-import { AiPanel } from '../src/components/AiPanel'
+import { AiPanel, AiRowButton } from '../src/components/AiPanel'
 import { CopyCommand } from '../src/components/CopyCommand'
 import { DesktopContext } from '../src/components/ui'
 import type { AiRequest, Boot, DesktopState } from '../src/lib/contracts'
@@ -138,6 +139,20 @@ it.each(aiRequests)('行内 $mode 缺密钥时不请求；超时提示可重试'
     await act(async()=>retry.click())
     expect(desktop).toHaveBeenCalledTimes(2)
     expect(desktop).toHaveBeenLastCalledWith('ai',request)
+  })
+})
+
+it('扫描卡片内的 AI 按钮将星形图标水平和垂直居中',async()=>{
+  await withUi(async(host,render)=>{
+    const cleanupStyles = readFileSync('src/pages/cleanup.css','utf8')
+    await render(<section className="scan-card">
+      <style>{cleanupStyles}</style>
+      <CleanupTable rows={[{name:'test.log'}]} empty="无" columns={[{id:'actions',header:'AI',
+        cell:({row})=><AiRowButton label="AI 解读文件" target={row.original.name}/>}]} />
+    </section>)
+    const style = getComputedStyle(host.querySelector('td.scan-col-actions button')!)
+    expect(style.alignItems).toBe('center')
+    expect(style.justifyContent).toBe('center')
   })
 })
 

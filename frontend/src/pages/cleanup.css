@@ -49,7 +49,7 @@
 .scan-table .scan-tag { display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:middle; }
 .scan-table th button { padding:0;border:0;background:transparent;font-weight:inherit;text-align:left;white-space:nowrap; }
 .scan-table tbody tr:hover { background:var(--surface); }
-.scan-table td .ai-row-button { padding:0; }
+.scan-table td .ai-row-button { justify-content:center;padding:0; }
 .scan-list-footer { margin-top:.65rem;flex-wrap:wrap; }
 .scan-empty { min-height:11rem;display:grid;place-items:center;text-align:center;padding:1rem;color:var(--muted); }
 .scan-recommendations { display:grid;align-content:start;gap:.72rem;background:var(--surface); }
