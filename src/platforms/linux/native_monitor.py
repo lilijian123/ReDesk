@@ -1,12 +1,14 @@
 """Private JSON Lines transport for stateful Linux monitor workers."""
 import json
 import os
+import shutil
 import subprocess
 from threading import Lock
 
 
 def available():
-    return bool(os.environ.get('REDESK_NATIVE_MONITOR'))
+    command = os.environ.get('REDESK_NATIVE_MONITOR')
+    return bool(command and shutil.which(command))
 
 
 class Worker:

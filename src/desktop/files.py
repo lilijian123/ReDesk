@@ -54,8 +54,7 @@ class FileService:
         self._group_index = {'cleanup': {}, 'large': {}, 'duplicates': {}}
         self._record_groups = {'cleanup': {}, 'large': {}, 'duplicates': {}}
         self._records = {}
-        self._paths = {}
-        self._readonly = set()
+        self._readonly = {}
         self._row_cache = OrderedDict()
         self._matrices = {}
         self._matrix_parents = {}
@@ -150,8 +149,7 @@ class FileService:
             self._previews.clear()
             self._batch = self._analysis = None
             self._records = {}
-            self._paths = {}
-            self._readonly = set()
+            self._readonly = {}
             self._group_index = {'cleanup': {}, 'large': {}, 'duplicates': {}}
             self._record_groups = {'cleanup': {}, 'large': {}, 'duplicates': {}}
             self._row_cache.clear()
@@ -214,21 +212,41 @@ class FileService:
         self._batch, self._analysis = batch, analysis
         self._roots = [str(root) for root in batch.roots]
         self._errors = list(batch.errors)
-        self._records = dict(batch.files)
-        self._paths = {key: str(record.path).casefold() for key, record in self._records.items()}
-        self._readonly = {record_key(record) for record in analysis.cleanup.readonly_records()}
+        # ScanBatch.files owns the canonical id -> immutable FileRecord map. Keep the
+        # authorization maps keyed by those same records, not extra absolute path strings.
+        self._records = batch.files
+        self._readonly = {record: item.reason for item in analysis.cleanup.items
+                          if item.risk == 'high' for record in item.records}
         cleanup = {_item.key: _Group(_item.key, _item.name, tuple(_item.records), _item.risk,
                     _item.reason, _item.category, _item.recommended) for _item in analysis.cleanup.items
                    if self._purpose in (None, 'cleanup')}
         large = _Group('large', '大文件', tuple(analysis.large_records), reason='大文件不一定无用；请确认用途后手动选择。')
         self._group_index = {'cleanup': cleanup, 'large': {'large': large} if large.records else {}, 'duplicates': {}}
-        self._record_groups = {tool: {record_key(record): group for group in groups.values() for record in group.records}
+        self._record_groups = {tool: {record: group for group in groups.values() for record in group.records}
                                for tool, groups in self._group_index.items()}
         self._row_cache.clear()
         self._matrices.clear()
         self._matrix_parents.clear()
         self._metrics = dict(files=len(batch.files), bytes=batch.total_bytes, completed=batch.complete,
                              targets=len(batch.roots), free=batch.free_bytes)
+
+    def query_snapshot(self, *, host, fd):
+        """One read-only handoff per settled desktop workspace; never a cleanup authority."""
+        from ..platforms.linux.native_scanner import write_query_snapshot
+        with self._lock:
+            if (self._closed or self._batch is None or self._busy or self._duplicate_state['busy']
+                    or self._operation['busy'] or self._purpose not in self._group_index):
+                return None
+            generation, job = self._generation, self._duplicate_job
+            roots, readonly = self._batch.roots, self._readonly
+            groups = tuple(self._group_index[self._purpose].values())
+        # The immutable groups outlive a concurrent rescan. Do not hold the service
+        # lock while writing: cancellation and the state publisher must stay responsive.
+        result = write_query_snapshot(host, fd, roots, groups, readonly)
+        with self._lock:
+            if self._closed or (generation, job) != (self._generation, self._duplicate_job):
+                return None
+            return dict(result, generation=generation, job=job)
 
     def cancel(self):
         with self._lock:
@@ -266,21 +284,21 @@ class FileService:
                 raise ValueError('文件分组已失效，请刷新')
             source = groups[group].records if group else (record for item in groups.values() for record in item.records)
             records = tuple(sorted((record for record in source if self._in_scope(record, scope)
-                                   and record.size >= minimum and (not query or query in self._paths[record_key(record)])),
+                                   and record.size >= minimum and (not query or query in str(record.path).casefold())),
                                    key=lambda record: (-record.size, record_key(record))))
             self._row_cache[key] = records
-            if len(self._row_cache) > 32:
+            # Keep Python fallback/AI queries bounded, even for million-file scans.
+            while len(self._row_cache) > 1 and (len(self._row_cache) > 32
+                   or sum(map(len, self._row_cache.values())) > 1_200_000):
                 self._row_cache.popitem(last=False)
         self._row_cache.move_to_end(key)
         return self._row_cache[key]
 
     def _metadata(self, tool, record):
-        key = record_key(record)
-        group = self._record_groups[tool][key]
-        classified = self._analysis.cleanup.by_file.get(key) if self._analysis else None
-        if key in self._readonly and classified is not None:
-            return group, 'high', classified.reason, True
-        return group, group.risk, group.reason, key in self._readonly
+        group = self._record_groups[tool][record]
+        if record in self._readonly:
+            return group, 'high', self._readonly[record], True
+        return group, group.risk, group.reason, False
 
     def groups(self, tool='cleanup', scope='', risk='', query='', category='', minimum=0):
         with self._lock:
@@ -300,7 +318,7 @@ class FileService:
                     result.append(dict(id=key, name=group.name, category=group.category, risk=group.risk,
                                        reason=group.reason, recommended=group.recommended, count=len(selected),
                                        bytes=sum(record.size for record in selected),
-                                       readonly=all(record_key(record) in self._readonly for record in selected),
+                                       readonly=all(record in self._readonly for record in selected),
                                        keep_one=group.keep_one))
                     if group.keep_one:
                         result[-1]['keep_suggestions'] = {
@@ -320,14 +338,14 @@ class FileService:
             records = self._selection(tool, group, scope, query, minimum)
             if risk or category:
                 records = [record for record in records if (not risk or self._metadata(tool, record)[1] == risk)
-                           and (not category or self._record_groups[tool][record_key(record)].category == category)]
+                           and (not category or self._record_groups[tool][record].category == category)]
             if sort != 'bytes' or not descending:
                 sort_keys = {
                     'name': lambda record: record.path.name.casefold(),
-                    'path': lambda record: self._paths[record_key(record)],
+                    'path': lambda record: str(record.path).casefold(),
                     'bytes': lambda record: record.size,
                     'risk': lambda record: ('low', 'medium', 'high').index(self._metadata(tool, record)[1]),
-                    'group': lambda record: self._record_groups[tool][record_key(record)].name,
+                    'group': lambda record: self._record_groups[tool][record].name,
                 }
                 records = sorted(records, key=sort_keys[sort], reverse=descending)
             rows = []
@@ -394,7 +412,7 @@ class FileService:
                                   reason='已确认内容相同，但用途可能不同；每组至少保留一份。', keep_one=True)
                                   for number, records in enumerate(result.groups)}
                         self._group_index['duplicates'] = groups
-                        self._record_groups['duplicates'] = {record_key(record): group for group in groups.values() for record in group.records}
+                        self._record_groups['duplicates'] = {record: group for group in groups.values() for record in group.records}
                         self._row_cache.clear()
                         self._duplicate_state.update(stage='比对完成', groups=len(result.groups), redundant=result.redundant_bytes,
                                                      complete=result.complete, done=result.checked, total=result.checked)
@@ -533,17 +551,16 @@ class FileService:
             raise ValueError('无效的选择筛选条件')
         query = query.strip().casefold()
         def matches(record):
-            key = record_key(record)
             return (self._in_scope(record, scope) and record.size >= minimum
-                    and (not query or query in self._paths[key])
-                    and (not category or self._record_groups[tool][key].category == category)
+                    and (not query or query in str(record.path).casefold())
+                    and (not category or self._record_groups[tool][record].category == category)
                     and (not risk or self._metadata(tool, record)[1] == risk))
         groups, members = self._group_index[tool], self._record_groups[tool]
         if any(key not in groups for key in group_ids):
             raise ValueError('文件分组已失效，请刷新')
-        if any(key not in members or not matches(self._records[key]) for key in explicit):
+        if any(self._records.get(key) not in members or not matches(self._records[key]) for key in explicit):
             raise ValueError('文件不属于当前工具或扫描范围')
-        if any(key not in members or not self._in_scope(self._records[key], scope) for key in excluded):
+        if any(self._records.get(key) not in members or not self._in_scope(self._records[key], scope) for key in excluded):
             raise ValueError('排除项不属于当前工具或扫描范围')
         chosen = {}
         excluded = set(excluded)
@@ -552,7 +569,7 @@ class FileService:
                 continue
             records = tuple(record for record in group.records if matches(record))
             # 整组选择会避开只读文件；明确传入只读文件仍在preview拒绝。
-            candidates = [record for record in records if record_key(record) not in self._readonly
+            candidates = [record for record in records if record not in self._readonly
                           and record_key(record) not in excluded]
             if group.keep_one and len(candidates) == len(group.records):
                 retained = self._duplicate_keep(candidates, keep) if keep else candidates[0]
@@ -573,7 +590,7 @@ class FileService:
             if len(set(ids)) != len(ids):
                 raise ValueError('清理清单包含重复文件')
             members = self._record_groups[tool]
-            if any(key not in self._records or key not in members for key in ids):
+            if any(self._records.get(key) not in members for key in ids):
                 raise ValueError('文件不属于当前工具的已扫描记录')
             batch, generation = self._batch, self._generation
             records = tuple(self._records[key] for key in ids)
@@ -584,7 +601,7 @@ class FileService:
                     raise ValueError('高风险文件仅供查看，不支持清理')
                 notes.append((record_key(record), group.name, risk, reason))
             duplicate_groups = self._duplicate_result.groups if tool == 'duplicates' and self._duplicate_result else ()
-            readonly = tuple(self._records[key] for key in self._readonly)
+            readonly = tuple(self._readonly)
             self._operation = dict(busy=True, message='正在核验清理清单…')
         try:
             plan = prepare_batch_cleanup(batch, records, risk_notes=tuple(notes), duplicate_groups=duplicate_groups, readonly=readonly)
@@ -664,9 +681,9 @@ class FileService:
             record = None
             if id:
                 record = self._records.get(id)
-                if record is None or id not in self._record_groups[tool] or not self._in_scope(record, self._scope(scope)):
+                if record is None or record not in self._record_groups[tool] or not self._in_scope(record, self._scope(scope)):
                     raise ValueError('文件记录已失效，请刷新')
-                original = self._record_groups[tool][id]
+                original = self._record_groups[tool][record]
                 if group and original.key != group:
                     raise ValueError('文件不属于指定分组')
                 _, risk, reason, readonly = self._metadata(tool, record)
@@ -678,7 +695,7 @@ class FileService:
                 if not group or group not in self._group_index[tool]:
                     raise ValueError('请选择具体文件或分组')
                 target = replace(self._group_index[tool][group], records=records)
-                readonly = any(record_key(item) in self._readonly for item in records)
+                readonly = any(item in self._readonly for item in records)
             return summarize_cleanup(target, record, platform=system.NAME,
                                      complete=bool(self._batch and self._batch.complete), read_only=readonly)
 

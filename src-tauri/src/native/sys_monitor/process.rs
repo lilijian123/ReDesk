@@ -1,3 +1,5 @@
+use super::history::{History, Sample};
+use super::process_query::Snapshot;
 use super::replay::{Counter, Growth, Replay};
 use procfs::{
     process::{all_processes, Process, Stat},
@@ -15,10 +17,23 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+type Batch = Result<(Value, Vec<Sample>), String>;
+
+struct Publication {
+    snapshot: Result<Arc<Snapshot>, String>,
+    history: History,
+}
+
+impl Publication {
+    fn publish(&mut self, batch: Batch) {
+        self.snapshot = batch.map(|(meta, samples)| Arc::new(self.history.update(meta, samples)));
+    }
+}
+
 pub(super) struct ProcessMonitor {
     ticks: f64,
     page_size: u64,
-    latest: Option<Arc<Mutex<Result<Value, String>>>>,
+    latest: Option<Arc<Mutex<Publication>>>,
     replay: Arc<Mutex<Replay>>,
 }
 
@@ -48,12 +63,24 @@ pub(super) fn handle(
         state.replay.lock().unwrap().growth(marker);
         return Ok(Value::Null);
     }
+    if action == "rows" {
+        return state.snapshot()?.query(&payload);
+    }
+    if matches!(action, "lookup" | "active") {
+        let publication = state.latest.as_ref().ok_or("尚无进程样本")?.lock().unwrap();
+        let snapshot = publication.snapshot.as_ref().map_err(Clone::clone)?;
+        return if action == "active" {
+            snapshot.active(&payload)
+        } else {
+            snapshot.lookup(&payload["key"], &publication.history)
+        };
+    }
     let epoch = payload["epoch"]
         .as_f64()
         .filter(|value| value.is_finite() && *value > 0.0)
         .ok_or("无效的启动时间原点")?;
     if action == "sample" {
-        return state.latest_sample(epoch);
+        return state.latest_sample(epoch, &payload);
     }
 
     let [pid, created] = payload["key"]
@@ -102,13 +129,28 @@ pub(super) fn handle(
 }
 
 impl ProcessMonitor {
-    fn latest_sample(&mut self, epoch: f64) -> Result<Value, String> {
+    pub(super) fn snapshot(&self) -> Result<Arc<Snapshot>, String> {
+        self.latest
+            .as_ref()
+            .ok_or("尚无进程样本")?
+            .lock()
+            .unwrap()
+            .snapshot
+            .clone()
+    }
+
+    fn latest_sample(&mut self, epoch: f64, payload: &Value) -> Result<Value, String> {
         let latest = self.latest.get_or_insert_with(|| {
             let sampler = Self {
                 replay: self.replay.clone(),
                 ..Self::default()
             };
-            let latest = Arc::new(Mutex::new(sampler.sample(epoch)));
+            let mut first = Publication {
+                snapshot: Err("尚无进程样本".into()),
+                history: History::default(),
+            };
+            first.publish(sampler.sample(epoch));
+            let latest = Arc::new(Mutex::new(first));
             let output = Arc::downgrade(&latest);
             thread::spawn(move || {
                 let interval = Duration::from_secs(1);
@@ -119,7 +161,7 @@ impl ProcessMonitor {
                         break;
                     };
                     let snapshot = sampler.sample(epoch);
-                    *output.lock().unwrap() = snapshot;
+                    output.lock().unwrap().publish(snapshot);
                     next += interval;
                     if next < Instant::now() {
                         next = Instant::now() + interval;
@@ -128,7 +170,12 @@ impl ProcessMonitor {
             });
             latest
         });
-        latest.lock().unwrap().clone()
+        let publication = latest.lock().unwrap();
+        publication
+            .snapshot
+            .as_ref()
+            .map_err(Clone::clone)?
+            .summary(payload, &publication.history)
     }
 
     fn created(&self, stat: &Stat, epoch: f64) -> f64 {
@@ -144,7 +191,7 @@ impl ProcessMonitor {
         Ok((process, stat))
     }
 
-    fn sample(&self, epoch: f64) -> Result<Value, String> {
+    fn sample(&self, epoch: f64) -> Batch {
         let memory = Meminfo::current().map_err(|error| error.to_string())?;
         let total = memory.mem_total;
         let available = memory.mem_available.unwrap_or(memory.mem_free).min(total);
@@ -192,9 +239,13 @@ impl ProcessMonitor {
                     }
                 }
             }
-            samples.push(json!({
-                "pid": stat.pid, "created": created, "name": name, "rss": rss, "parent_pid": stat.ppid,
-            }));
+            samples.push(Sample {
+                pid: stat.pid,
+                created,
+                name,
+                rss,
+                parent_pid: stat.ppid,
+            });
         }
         let memory_psi = pressure("/proc/pressure/memory");
         let io_psi = pressure("/proc/pressure/io");
@@ -211,13 +262,14 @@ impl ProcessMonitor {
             some(&io_psi),
             counters,
         );
-        Ok(
+        Ok((
             json!({"total": total, "available": available, "percent": percent,
-                "samples": samples, "unreadable": unreadable,
+                "unreadable": unreadable,
                 "pressure": {"memory": memory_psi, "io": io_psi, "swap": swap(), "zram": zram()},
                 "timestamp": timestamp, "sample_at": now,
             }),
-        )
+            samples,
+        ))
     }
 
     fn basic(&self, process: &Process, stat: &Stat, created: f64, epoch: f64) -> Value {
@@ -739,5 +791,35 @@ fn stop_error(error: io::Error, fallback: &str) -> String {
             "当前内核不支持安全的 pidfd 进程结束".into()
         }
         _ => format!("{fallback}：{error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_sample_uses_the_same_snapshot_as_process_rows() {
+        let mut monitor = ProcessMonitor::default();
+        let summary = handle(
+            "sample",
+            json!({"epoch": 1.0, "compact": true}),
+            &mut monitor,
+        )
+        .unwrap();
+        assert!(summary.get("samples").is_none());
+        assert!(summary.get("controls").is_none());
+        assert!(summary["process_count"].as_u64().unwrap() > 0);
+        let pid = std::process::id();
+        let page = handle("rows", json!({"query":pid.to_string()}), &mut monitor).unwrap();
+        let row = page["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["key"][0] == pid)
+            .unwrap();
+        let detail = handle("lookup", json!({"key":row["key"]}), &mut monitor).unwrap();
+        assert_eq!(detail["key"], row["key"]);
+        assert!(!detail["points"].as_array().unwrap().is_empty());
     }
 }

@@ -11,40 +11,70 @@ import threading
 from src.core import ai
 from src.demo.workload import run_workload
 from src.desktop.api import DesktopApi
+from src.desktop.state_stream import publication
 
 
 def serve(settings_dir, host_pid=None):
     settings_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     ai.SECRET_ROOT = settings_dir
-    protected = (host_pid, os.getppid()) if getattr(sys, "frozen", False) else (host_pid,)
+    protected = (host_pid,) if host_pid is not None else ()
+    if getattr(sys, 'frozen', False):
+        protected += (os.getppid(),)
     output = sys.stdout
     write_lock = threading.Lock()
     with contextlib.redirect_stdout(sys.stderr):
-        api = DesktopApi(settings_dir=settings_dir, protected_pids=protected)
-
         def write(message):
             line = json.dumps(message, ensure_ascii=False, allow_nan=False)
             with write_lock:
                 output.write(line + '\n')
                 output.flush()
 
-        def send(id, reply):
-            write({'id': id, 'reply': reply})
+        process_host = None
+        if sys.platform.startswith('linux') and os.getenv('REDESK_PROCESS_HOST') == '1':
+            from src.platforms.linux.process_host import ProcessHost
+            process_host = ProcessHost(write)
+        api = DesktopApi(settings_dir=settings_dir, protected_pids=protected,
+                         process_host=process_host, file_host=host_pid)
 
+        def send(id, reply):
+            try:
+                write({'id': id, 'reply': reply})
+            except (ValueError, TypeError):
+                write({'id': id, 'reply': {'ok': False, 'error': '桌面数据格式异常，请检查采集记录'}})
+
+        incremental = os.environ.get('REDESK_STATE_STREAM') == '1'
         stop_events = threading.Event()
+        publish_now = threading.Event()
+        refresh_stream = threading.Event()
 
         def publish():
             last = None
             while not stop_events.is_set():
-                snapshot = api.call('state')
+                publish_now.clear()
+                if refresh_stream.is_set():
+                    refresh_stream.clear()
+                    last = None
+                snapshot = api.call('_stream_state' if incremental else 'state')
                 if not snapshot['ok']:
-                    return
+                    # Don't freeze the UI on an old sample after a transient read error.
+                    if incremental and last is not None:
+                        write({'event': 'python-stream-error', 'payload': snapshot['error']})
+                    last = None
+                    publish_now.wait(1)
+                    continue
                 state = snapshot['data']
-                if state != last:
+                frame = publication(last, state, incremental)
+                if frame is not None:
                     try:
-                        write({'event': 'python-state', 'payload': state})
+                        write(frame)
                     except OSError:
                         return
+                    except (ValueError, TypeError):
+                        if incremental and last is not None:
+                            write({'event': 'python-stream-error', 'payload': '桌面数据格式异常，请检查采集记录'})
+                        last = None
+                        publish_now.wait(1)
+                        continue
                     last = state
                 selected = state['memory'].get('selected') or {}
                 trace = selected.get('block_trace') or {}
@@ -56,20 +86,21 @@ def serve(settings_dir, host_pid=None):
                         or state['apps'].get('busy') or state['dependencies'].get('busy')
                         or any(item['busy'] or item['duplicates']['busy']
                                for item in state['files']['workspaces'].values()))
-                if stop_events.wait(0.2 if busy else 0.5):
-                    return
+                publish_now.wait(0.2 if busy else 0.5)
 
         def dispatch(id, action, payload):
-            if action in ('_trace_text', '_long_trace_fio_source'):
+            if action in ('_trace_text', '_long_trace_fio_source', '_long_trace_txt_source'):
                 try:
                     if action == '_trace_text':
                         data = api._processes.block_trace_export(**payload)
-                    elif api._long_trace is not None:
-                        data = api._long_trace.fio_source(**payload)
-                    else:
+                    elif api._long_trace is None:
                         raise ValueError('长期块 I/O 采集仅支持 Linux')
+                    elif action == '_long_trace_txt_source':
+                        data = api._long_trace.txt_source(**payload)
+                    else:
+                        data = api._long_trace.fio_source(**payload)
                     reply = {'ok': True, 'data': data}
-                except (OSError, ValueError, TypeError, RuntimeError) as error:
+                except (OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
                     reply = {'ok': False, 'error': str(error)}
             else:
                 key = payload.get('key') if isinstance(payload, dict) else None
@@ -80,6 +111,20 @@ def serve(settings_dir, host_pid=None):
                     if action == 'process_stop' and isinstance(payload, dict):
                         payload.update(force=False, descendants=False)
                     reply = api.call(action, payload)
+            if incremental and reply.get('ok'):
+                if action == 'state' and payload == {'refresh_stream': True}:
+                    # Re-establish the very next frame as a complete baseline,
+                    # even if the reader discarded a corrupt patch mid-stream.
+                    refresh_stream.set()
+                    publish_now.set()
+                elif action in ('scan', 'duplicates', 'demo', 'block_trace', 'process_select',
+                                'process_trace', 'long_trace_convert', 'directory_add', 'directory_remove',
+                                'pressure_guard_save', 'process_limit_apply', 'process_limit_clear',
+                                'cleanup_execute', 'deps_uninstall', 'ai') or action.endswith(
+                                    ('_scan', '_start', '_stop', '_restore', '_cancel', '_recycle', '_purge')):
+                    # Avoid a stale UI after direct user action without waking
+                    # the publisher for row reads or other high-rate queries.
+                    publish_now.set()
             send(id, reply)
 
         publisher = threading.Thread(target=publish, name='desktop-state-events', daemon=True)
@@ -87,9 +132,13 @@ def serve(settings_dir, host_pid=None):
         shutdown_id = None
         try:
             with (ThreadPoolExecutor(max_workers=1, thread_name_prefix='desktop-actions') as actions,
-                  ThreadPoolExecutor(max_workers=1, thread_name_prefix='desktop-controls') as controls):
+                  ThreadPoolExecutor(max_workers=1, thread_name_prefix='desktop-controls') as controls,
+                  contextlib.closing(process_host) if process_host else contextlib.nullcontext()):
                 for line in sys.stdin:
                     request = json.loads(line)
+                    if process_host and 'process_reply' in request:
+                        process_host.receive(request)
+                        continue
                     id, action, payload = request['id'], request['action'], request['payload']
                     if action == '_stop_sidecar':
                         shutdown_id = id
@@ -98,6 +147,7 @@ def serve(settings_dir, host_pid=None):
                     (controls if control else actions).submit(dispatch, id, action, payload)
         finally:
             stop_events.set()
+            publish_now.set()
             publisher.join()
             api._shutdown()
         if shutdown_id is not None:

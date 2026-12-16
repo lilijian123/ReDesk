@@ -1,6 +1,10 @@
 mod duplicates;
 mod matrix;
+mod query;
+mod resident;
 mod walk;
+
+pub(crate) use resident::FileIndexes;
 
 use serde_json::{json, Value};
 use std::{
@@ -90,4 +94,23 @@ assert not result.recommended_records()
         .unwrap();
     fs::remove_dir_all(root).unwrap();
     assert!(status.success());
+}
+
+#[test]
+fn desktop_file_queries_and_snapshot_changes_go_through_the_resident_index() {
+    for action in [
+        "file_rows",
+        "file_groups",
+        "scan",
+        "scan_cancel",
+        "duplicates",
+        "duplicates_cancel",
+        "cleanup_execute",
+        "demo",
+    ] {
+        assert!(
+            matches!(super::route(action), Some(super::Route::Files(_))),
+            "{action}"
+        );
+    }
 }

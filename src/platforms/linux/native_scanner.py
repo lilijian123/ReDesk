@@ -138,3 +138,49 @@ def matrix(batch, cancel):
         ), cancel))
     except UnsupportedNames:
         return None
+
+
+def write_query_snapshot(host, fd, roots, groups, readonly):
+    """Write only display data to a fresh, anonymous memfd owned by the Tauri host.
+
+    v1: group JSON line followed by count × (<QqHHI> + UTF-8 relative path).
+    The desktop keeps the original dev/inode/ctime and verifies all cleanup actions.
+    """
+    import struct
+
+    if type(host) is not int or host < 1 or type(fd) is not int or fd < 0:
+        raise ValueError('无效的文件索引句柄')
+    name = '/memfd:redesk-file-index (deleted)'
+    target = f'/proc/{host}/fd/{fd}'
+    if os.readlink(target) != name:
+        raise ValueError('文件索引只允许写入匿名内存')
+    count = sum(len(group.records) for group in groups)
+    if len(roots) > 65535 or len(groups) > 65536 or count > 1_200_000:
+        return {'fallback': True}
+    root_ids = {root: idx for idx, root in enumerate(roots)}
+    reasons = {}
+    pack = struct.Struct('<QqHHI').pack
+    # No O_TRUNC: re-check the opened descriptor before writing a single byte.
+    raw = os.open(target, os.O_WRONLY | os.O_CLOEXEC | os.O_NONBLOCK)
+    with os.fdopen(raw, 'wb', buffering=262144) as output:
+        info = os.fstat(raw)
+        if (os.readlink(f'/proc/self/fd/{raw}') != name or info.st_uid != os.getuid()
+                or info.st_nlink or info.st_size):
+            raise ValueError('文件索引句柄已失效')
+        try:
+            for group in groups:
+                header = dict(id=group.key, name=group.name, category=group.category,
+                              risk=group.risk, reason=group.reason, recommended=group.recommended,
+                              keep_one=group.keep_one, count=len(group.records))
+                output.write(json.dumps(header, ensure_ascii=False).encode() + b'\n')
+                for index, record in enumerate(group.records):
+                    if index % 1024 == 0 and output.tell() > 128 * 1024**2:
+                        return {'fallback': True}
+                    reason = readonly.get(record)
+                    reason_id = reasons.setdefault(reason, len(reasons) + 1) if reason is not None else 0
+                    path = record.relative.encode('utf-8')
+                    output.write(pack(record.size, record.modified_ns, root_ids[record.root], reason_id, len(path)))
+                    output.write(path)
+        except (UnicodeEncodeError, struct.error):
+            return {'fallback': True}
+    return dict(version=1, roots=list(map(str, roots)), groups=len(groups), count=count, reasons=list(reasons))

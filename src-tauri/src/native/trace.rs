@@ -4,6 +4,7 @@ mod fio;
 mod mqsim;
 #[cfg(test)]
 mod tests;
+mod txt;
 
 use depth::QueueDepth;
 use features::Features;
@@ -414,3 +415,4 @@ pub(crate) fn run(mode: &str) -> Result<(), String> {
 }
 
 pub(super) use fio::from_source as fio_from_source;
+pub(crate) use txt::export as export_txt;

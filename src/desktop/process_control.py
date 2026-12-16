@@ -82,6 +82,8 @@ class ProcessControl:
                                 if sys.platform.startswith('linux') and not self._native else None)
         self._native_pressure = None
         self._native_error = ''
+        self._capabilities_until = 0
+        self._display_capabilities = None
         self._native_sampler = None
         if self._native:
             from ..platforms.linux.native_process import NativeProcessMonitor
@@ -96,11 +98,20 @@ class ProcessControl:
         self._worker = threading.Thread(target=self._run, daemon=True, name='resource-limit-effects')
         self._worker.start()
 
-    def state(self):
+    def state(self, *, live=False):
         with self._lock:
             try:
-                capabilities = self._backend.capabilities()
+                # This short cache is display-only; commands and permission
+                # checks continue to consult the controller directly.
+                now = time.monotonic()
+                if live and self._display_capabilities is not None and now < self._capabilities_until:
+                    capabilities = self._display_capabilities
+                else:
+                    capabilities = self._backend.capabilities()
+                    self._display_capabilities = capabilities
+                    self._capabilities_until = now + 2
             except (OSError, ValueError) as error:
+                self._display_capabilities = None
                 if not self._native:
                     raise
                 capabilities = {'platform': 'Linux', 'cpu': False, 'memory': False,
@@ -113,18 +124,23 @@ class ProcessControl:
                           'managed': list(self._managed.values()), 'events': list(self._events),
                           'pressure_guard': pressure})
 
+    def needs_refresh(self, rules):
+        # Do not ask the snapshot owner for the full inventory in idle mode.
+        with self._lock:
+            if self._closed.is_set():
+                return False
+            return bool(not self._native or rules or any(item['rule'] for item in self._managed.values())
+                        or self._native_pressure['config']['enabled']
+                        or self._native_pressure['active'] is not None or self._native_error
+                        or (self._native_pressure.get('diagnostics') or {}).get('experiment', {}).get('recording'))
+
     def refresh(self, rows, rules, sample):
         if not self._native:
             self.apply_rules(rows, rules)
             self.update_pressure(rows, sample)
             return
         with self._lock:
-            if self._closed.is_set():
-                return
-            if (not rules and not any(item['rule'] for item in self._managed.values())
-                    and not self._native_pressure['config']['enabled']
-                    and self._native_pressure['active'] is None and not self._native_error
-                    and not (self._native_pressure.get('diagnostics') or {}).get('experiment', {}).get('recording')):
+            if not self.needs_refresh(rules):
                 return
             try:
                 result = self._backend.refresh(rows, rules, sample)

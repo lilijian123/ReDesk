@@ -180,3 +180,79 @@ fn big_endian_header_and_incomplete_records() {
         .unwrap();
     assert!(RecordReader::new(&raw[..49]).next_record().is_err());
 }
+
+fn txt_source(directory: &Path, bytes: &[u8]) -> Value {
+    use std::os::unix::fs::MetadataExt;
+    let path = directory.join("capture.blktrace");
+    fs::write(&path, bytes).unwrap();
+    let metadata = fs::metadata(&path).unwrap();
+    json!({
+        "raw": path, "bytes": metadata.len(), "dev": metadata.dev(), "inode": metadata.ino(),
+        "mtime_ns": metadata.mtime() * 1_000_000_000 + metadata.mtime_nsec(),
+        "devices": {"/dev/sda": 8 << 20, "/dev/sdb": (8 << 20) | 16},
+        "pid": 42, "cutoff": 30
+    })
+}
+
+fn request(time: u64, pid: u32, minor: u32, action: u32) -> [u8; 48] {
+    let mut raw = [0; 48];
+    raw[0..4].copy_from_slice(&0x65617407u32.to_le_bytes());
+    raw[8..16].copy_from_slice(&time.to_le_bytes());
+    raw[16..24].copy_from_slice(&9_007_199_254_740_993u64.to_le_bytes());
+    raw[24..28].copy_from_slice(&4096u32.to_le_bytes());
+    raw[28..32].copy_from_slice(&action.to_le_bytes());
+    raw[32..36].copy_from_slice(&pid.to_le_bytes());
+    raw[36..40].copy_from_slice(&((8 << 20) | minor).to_le_bytes());
+    raw
+}
+
+#[test]
+fn txt_stream_filters_session_devices_pid_cutoff_and_non_issue_events() {
+    let workspace = Workspace::new();
+    let path = workspace.0.join("请求.txt");
+    let read = (1 << 16) | 7;
+    let raw = [
+        request(30, 42, 0, read),
+        request(10, 42, 16, (2 << 16) | 7),
+        request(20, 42, 0, (1 << 16) | 8),
+        request(20, 42, 32, read),
+        request(11, 39, 0, read),
+        request(31, 42, 0, read),
+    ]
+    .concat();
+    let mut source = txt_source(&workspace.0, &raw);
+    assert_eq!(super::export_txt(&source, &path).unwrap(), 2);
+    let saved = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        saved,
+        "time_ns\tdevice\tpid\trw\tlba\tbytes\n\
+         30\t/dev/sda\t42\tR\t9007199254740993\t4096\n\
+         10\t/dev/sdb\t42\tW\t9007199254740993\t4096\n"
+    );
+    source["pid"] = Value::Null;
+    assert!(super::export_txt(&source, &path).is_err());
+    assert_eq!(fs::read_to_string(path).unwrap(), saved);
+    assert_eq!(
+        super::export_txt(&source, &workspace.0.join("all.txt")).unwrap(),
+        4
+    );
+}
+
+#[test]
+fn txt_stream_never_publishes_partial_empty_or_changed_data() {
+    let workspace = Workspace::new();
+    let path = workspace.0.join("io.txt");
+    let mut raw = request(31, 42, 0, (1 << 16) | 7).to_vec();
+    let source = txt_source(&workspace.0, &raw);
+    assert!(super::export_txt(&source, &path).is_err());
+    raw.extend([1, 2, 3]);
+    let mut truncated = txt_source(&workspace.0, &raw);
+    truncated["pid"] = Value::Null;
+    assert!(super::export_txt(&truncated, &path).is_err());
+    let mut changed = txt_source(&workspace.0, &raw[..48]);
+    changed["pid"] = Value::Null;
+    changed["mtime_ns"] = json!(0);
+    assert!(super::export_txt(&changed, &path).is_err());
+    assert_eq!(fs::read_dir(&workspace.0).unwrap().count(), 1);
+    assert!(!path.exists());
+}

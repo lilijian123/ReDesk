@@ -114,15 +114,27 @@ class LongTraceService:
     def __init__(self, settings_dir=None):
         config = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config'))
         self.root = Path(settings_dir or config / 'redesk') / 'long-traces'
+        self._display_cache = {}
 
     def _path(self, identifier):
         if not isinstance(identifier, str) or not re.fullmatch(r'[0-9a-f]{32}', identifier):
             raise ValueError('无效的采集会话 ID')
         return self.root / f'{identifier}.json'
 
-    def state(self):
+    def state(self, *, live=False):
         sessions = []
+        refreshed = {}
         for path in self.root.glob('*.json'):
+            # The publisher alone may reuse an immutable, public projection.
+            # Control, export and recovery always read the full state afresh.
+            if live:
+                info = path.stat()
+                stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+                cached = self._display_cache.get(path)
+                if cached and cached[0] == stamp:
+                    refreshed[path] = cached
+                    sessions.append(cached[1])
+                    continue
             state = _read_state(path)
             capture_active = state['status'] in _ACTIVE
             export_active = state['export']['status'] == 'running'
@@ -132,7 +144,12 @@ class LongTraceService:
                                  reason=state.get('reason') or 'worker_exit', error='采集进程意外退出，原始文件已保留')
                 if export_active:
                     state['export'].update(status='failed', error='转换进程意外退出，可继续转换')
-            sessions.append({key: value for key, value in state.items() if not key.startswith('_')})
+            public = {key: value for key, value in state.items() if not key.startswith('_')}
+            sessions.append(public)
+            if live and not (capture_active or export_active):
+                refreshed[path] = stamp, public
+        if live:
+            self._display_cache = refreshed
         return {'sessions': sorted(sessions, key=lambda item: item['started_at'], reverse=True)}
 
     @staticmethod
@@ -267,16 +284,30 @@ class LongTraceService:
                 raise
         return self.state()
 
-    def _fio_source(self, id, device):
+    def _export_source(self, id):
         state = _read_state(self._path(id))
+        if state.get('id') != id:
+            raise ValueError('采集会话 ID 不匹配')
         if state['status'] != 'stopped' or state.get('dropped'):
             raise ValueError('只支持已停止且没有报告事件丢失的采集')
+        raw = Path(state['directory']) / 'capture.blktrace'
+        info = raw.lstat()
+        if not stat.S_ISREG(info.st_mode) or not info.st_size or info.st_size != state['bytes_written']:
+            raise ValueError('原始采集为空或已变化，无法导出')
+        return state, raw, info
+
+    def txt_source(self, id):
+        state, raw, info = self._export_source(id)
+        numbers = state['_device_numbers']
+        if not numbers or set(numbers) != set(state.get('devices', numbers)):
+            raise ValueError('采集设备与保存的设备列表不符')
+        return dict(raw=str(raw), devices=numbers, pid=state.get('pid'), cutoff=state.get('_cutoff', 0),
+                    dev=info.st_dev, inode=info.st_ino, bytes=info.st_size, mtime_ns=info.st_mtime_ns)
+
+    def _fio_source(self, id, device):
+        state, raw, info = self._export_source(id)
         if not isinstance(device, str) or device not in state['_device_numbers']:
             raise ValueError('请选择该采集会话中的块设备')
-        raw = Path(state['directory']) / 'capture.blktrace'
-        info = raw.stat()
-        if not info.st_size or info.st_size != state['bytes_written']:
-            raise ValueError('原始采集为空或已变化，无法生成 fio 配置')
         measured = (state.get('features') or {}).get('queue_depth', {}).get(device)
         depth = dict(avg_qd=measured['avg_qd'], basis=measured['basis']) if measured is not None else None
         revision = info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns

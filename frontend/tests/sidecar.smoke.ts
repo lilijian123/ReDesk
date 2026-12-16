@@ -24,6 +24,11 @@ const exited = once(child,'exit')
 const messages = createInterface({input:child.stdout})[Symbol.asyncIterator]()
 let id = 0
 let receivedStatePush = false
+let fullFrames = 0
+let streamErrors = 0
+let receivedDelta = false
+let lastDemoBytes = 0
+const incremental = process.env.REDESK_STATE_STREAM==='1'
 let signalTarget: ChildProcess | undefined
 let iconTarget: ChildProcess | undefined
 async function call(action:string,payload:object={}) {
@@ -35,6 +40,22 @@ async function call(action:string,payload:object={}) {
     if (value.event === 'python-state') {
       assert.ok(value.payload.files?.workspaces)
       receivedStatePush = true
+      fullFrames++
+      continue
+    }
+    if (value.event === 'python-stream-error') {
+      assert.ok(incremental && receivedStatePush && typeof value.payload==='string')
+      streamErrors++
+      continue
+    }
+    if (value.event === 'python-delta') {
+      assert.ok(incremental && receivedStatePush,'incremental events follow the initial state')
+      assert.ok(value.payload.length>0)
+      for (const [segments,replacement] of value.payload) {
+        assert.ok(Array.isArray(segments) && segments.length>=1 && segments.length<=5)
+        if (segments.length===1 && segments[0]==='demo') lastDemoBytes=replacement.log_bytes
+      }
+      receivedDelta = true
       continue
     }
     assert.equal(value.id,id)
@@ -294,6 +315,38 @@ try {
   await sleep(2200)
   assert.equal((await data('state')).demo.log_bytes,endedDemo.log_bytes,'stopped demo no longer writes')
   assert.equal(receivedStatePush,true,'Sidecar emits unsolicited progress snapshots')
+  if (incremental) {
+    assert.ok(receivedDelta,'Sidecar emitted differential updates')
+    assert.equal(lastDemoBytes,endedDemo.log_bytes,'demo updates reached the streamed state')
+    const original = fullFrames
+    await data('state',{refresh_stream:true})
+    for(let attempt=0;attempt<30 && fullFrames===original;attempt++) {
+      await sleep(50)
+      await data('bootstrap')
+    }
+    assert.ok(fullFrames>original,'after a lost frame the publisher establishes a fresh delta baseline')
+    assert.equal(streamErrors,0)
+    const healthy = fullFrames
+    // A corrupt metric must not kill the publication thread, leave a command
+    // pending indefinitely, or turn a partial update into a healthy state.
+    const corrupt = join(longTrace,'2'.repeat(32)+'.json')
+    await writeFile(corrupt,'{"id":"bad","status":"stopped","started_at":0,"bytes_written":NaN,"export":{"status":"idle"}}')
+    try {
+      for (let attempt=0;attempt<30 && !streamErrors;attempt++) {
+        await sleep(60)
+        await data('bootstrap')
+      }
+      assert.equal(streamErrors,1)
+      assert.equal((await call('state')).ok,false)
+    } finally {
+      await rm(corrupt,{force:true})
+    }
+    for (let attempt=0;attempt<40 && fullFrames===healthy;attempt++) {
+      await sleep(60)
+      await data('bootstrap')
+    }
+    assert.ok(fullFrames>healthy,'a repaired session recovers automatically')
+  }
   await data('_stop_sidecar')
   child.stdin.end()
   assert.deepEqual(await exited,[0,null])

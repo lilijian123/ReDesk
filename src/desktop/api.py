@@ -24,18 +24,23 @@ from .python_environments import PythonEnvironmentService
 
 class DesktopApi:
     def __init__(self, settings=None, files=None, processes=None, apps=None,
-                 control=None, directories=None, dependencies=None, settings_dir=None, protected_pids=()):
+                 control=None, directories=None, dependencies=None, settings_dir=None, protected_pids=(),
+                 process_host=None, file_host=None):
         self._settings = settings or DesktopSettings()
         self._long_trace = None
         if system.NAME == 'Linux':
             from ..platforms.linux.long_trace import LongTraceService
             self._long_trace = LongTraceService(settings_dir)
         self._files = files or FileService(purpose='cleanup')
+        self._file_host = file_host if file_host in protected_pids else None
         self._file_workspaces = {'cleanup': self._files,
                                  **{tool: FileService(purpose=tool) for tool in ('large', 'duplicates', 'matrix')}}
         self._control = control or ProcessControl(protected_pids=protected_pids,
                                                   pressure_config=self._settings.pressure_guard())
-        self._processes = processes or ProcessService(on_refresh=self._refresh_processes)
+        self._processes = processes or ProcessService(
+            on_refresh=self._refresh_processes, process_host=process_host,
+            needs_rows=(lambda: self._control.needs_refresh(self._settings.process_limit_rules()))
+            if isinstance(self._control, ProcessControl) else None)
         self._apps = apps or AppService()
         self._directories = directories or DirectoryService()
         self._dependencies = dependencies or DependencyService(self._directories.preview,
@@ -86,16 +91,19 @@ class DesktopApi:
                     'can_trace': system.NAME in ('Linux', 'Windows'), 'home': str(Path.home()),
                     'disks': [str(path) for path in system.list_disks()] if system.HAS_DISK_SCAN else [],
                     'app_sources': list(system.APP_SOURCES)}
-        if action == 'state':
+        if action in ('state', '_stream_state'):
+            live = action == '_stream_state'
             workspaces = {tool: service.state() for tool, service in self._file_workspaces.items()}
             files = {**workspaces['cleanup'], 'workspaces': workspaces}
-            return {'files': files, 'memory': self._processes.state(), 'apps': self._apps.state(),
+            return {'files': files, 'memory': self._processes.stream_state() if live else self._processes.state(),
+                    'apps': self._apps.state(),
                     'ai': self._ai.state(), 'operation': next((state['operation'] for state in workspaces.values()
                                                               if state.get('operation', {}).get('busy')), {}),
-                    'control': self._control.state(), 'directories': self._directories.state(),
+                    'control': self._control.state(live=True) if live else self._control.state(),
+                    'directories': self._directories.state(),
                     'dependencies': self._dependencies.state(),
                     'python_environments': self._python_environments.state(),
-                    'long_trace': self._long_trace.state() if self._long_trace else {'sessions': []},
+                    'long_trace': self._long_trace.state(live=live) if self._long_trace else {'sessions': []},
                     'demo': self._demo_snapshot()}
         if action == 'process_select':
             with self._lock:
@@ -111,6 +119,13 @@ class DesktopApi:
                     raise ValueError('只能管控当前选中的进程身份')
                 operation = self._control.apply if action == 'process_limit_apply' else self._control.clear
                 return operation(**data)
+        if action == '_file_query_snapshot':
+            if system.NAME != 'Linux' or not self._file_host or data.get('host') != self._file_host:
+                raise ValueError('无效的文件索引宿主')
+            workspace = data.get('workspace')
+            if workspace not in ('cleanup', 'large', 'duplicates'):
+                raise ValueError('未知的文件工具')
+            return self._file_workspaces[workspace].query_snapshot(host=self._file_host, fd=data.get('fd'))
         file_routes = {'scan': 'scan', 'scan_cancel': 'cancel', 'file_groups': 'groups', 'file_rows': 'rows',
                        'duplicates': 'duplicates', 'duplicates_cancel': 'cancel_duplicates', 'matrix': 'matrix',
                        'cleanup_preview': 'preview', '_cleanup_preview_native': 'preview',
@@ -258,18 +273,37 @@ class DesktopApi:
                     suggested.add(str(_disk_node(root / item.path.lstrip('/'))))
                 except (OSError, ValueError):
                     continue
-        try:
-            result = subprocess.check_output(
-                ['/usr/bin/lsblk', '--json', '--paths', '--nodeps', '--output', 'NAME,SIZE,MODEL'],
+        def lsblk(column):
+            return subprocess.check_output(
+                ['/usr/bin/lsblk', '--json', '--paths', '--tree', '--output', 'NAME,SIZE,MODEL,RO,' + column],
                 text=True, timeout=5, stderr=subprocess.DEVNULL)
-        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+
+        try:
+            try:
+                result = lsblk('MOUNTPOINTS')
+            except subprocess.CalledProcessError:
+                result = lsblk('MOUNTPOINT')  # 兼容不支持多挂载点的旧版 util-linux。
+        except (OSError, subprocess.SubprocessError) as error:
             raise ValueError('无法读取可用块设备') from error
-        return [
-            {'path': item['name'], 'label': ' · '.join(
-                value.strip() for value in (item.get('model'), item.get('size')) if value) or item['name'],
-             'suggested': item['name'] in suggested}
-            for item in json.loads(result)['blockdevices'] if Path(item['name']).is_block_device()
-        ]
+
+        def describe(item):
+            # 仅展示可采集的顶层设备；系统盘、交换区可能实际挂载在分区或逻辑卷上。
+            mounts = set()
+            nodes = [item]
+            while nodes:
+                node = nodes.pop()
+                mounts.update(node.get('mountpoints') or [node.get('mountpoint')])
+                nodes.extend(node.get('children') or [])
+            roles = [role for role, present in (
+                ('system', '/' in mounts), ('swap', '[SWAP]' in mounts),
+                ('readonly', item.get('ro') in (True, '1'))) if present]
+            size = (item.get('size') or '').strip()
+            label = ' · '.join(value for value in ((item.get('model') or '').strip(), size) if value)
+            return {'path': item['name'], 'label': label or item['name'], 'size': size, 'roles': roles,
+                    'suggested': item['name'] in suggested}
+
+        return [describe(item) for item in json.loads(result)['blockdevices']
+                if Path(item['name']).is_block_device()]
 
     def _long_trace_open(self, id, kind):
         if kind not in ('raw', 'mqsim'):

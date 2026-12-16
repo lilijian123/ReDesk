@@ -738,7 +738,7 @@ class DependencyService:
                     result = dict(path=item['path'], status='failed', error=str(error))
                 results.append({**result, 'candidate_id': key})
             success = sum(r['status'] == 'vaulted' for r in results)
-            self._result['residues'] = preview.public(False)
+            self._result = {**self._result, 'residues': preview.public(False)}
             return dict(results=results, moved_bytes=moved, freed_bytes=0, success=success,
                         failed=len(results)-success, residues=preview.public(),
                         message=f'已回收 {success} 项，失败 {len(results)-success} 项；同卷回收尚未释放空间。')

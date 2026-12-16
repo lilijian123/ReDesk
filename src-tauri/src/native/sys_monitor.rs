@@ -1,9 +1,15 @@
 mod control;
 mod directory;
+mod history;
 mod io_sample;
 mod pressure;
 mod process;
+mod process_host;
+mod process_query;
+mod process_tree;
 mod replay;
+
+pub(crate) use process_host::{handle_process_request, ProcessHost};
 
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};

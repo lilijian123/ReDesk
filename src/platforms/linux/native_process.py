@@ -1,8 +1,8 @@
-"""Adapt native procfs samples to existing Python history and detail models."""
+"""Consume compact Rust snapshot data and adapt process details for desktop services."""
 import os
 import time
 
-from ...core.memory import MemorySnapshot, ProcessSample
+from ...core.memory import MemorySnapshot, ProcessReading, ProcessSample
 from ...core.process_analysis import AnalysisSample, MemoryMapping, OpenFile, ThreadUsage
 from ...core.processes import ProcessDetails, StopResult
 from .identity import _clock
@@ -10,24 +10,55 @@ from .native_monitor import Worker
 
 
 class NativeProcessMonitor:
-    def __init__(self):
-        self._list = Worker('process')
+    def __init__(self, host=None):
+        # Basic/deep/stop remain isolated, and never start a list sampler.
+        self._list = host or Worker('process')
+        self.compact = False
         self._basic = Worker('process')
         self._deep = Worker('process')
         self._control = Worker('process')
         self._epoch = _clock()[0]
         self._sample_at = None
 
-    def sample(self, history):
-        data = self._list.call('sample', {'epoch': self._epoch})
+    @staticmethod
+    def _reading(row):
+        if row is None:
+            return None
+        return ProcessReading(tuple(row['key']), row['name'], row['rss'], row['delta'],
+                              row['seconds'], tuple(map(tuple, row['points'] or ())),
+                              tuple(row['parent_key']) if row['parent_key'] else None)
+
+    def sample(self, history, selected=None, controls=False):
+        data = self._list.call('sample', {'epoch': self._epoch, 'compact': True,
+                                         'key': selected, 'controls': controls})
         sampled = data['sample_at']
         if sampled == self._sample_at:
             return None
         self._sample_at = sampled
-        processes = history.update([ProcessSample(**row) for row in data['samples']], sampled)
+        self.compact = 'samples' not in data
+        if self.compact:
+            row = self._reading(data.get('selected'))
+            processes = (row,) if row else ()
+            count = data['process_count']
+            control_rows = (tuple(ProcessReading(tuple(item['key']), item['name'], item['rss'],
+                                                None, 0, ()) for item in data['controls'])
+                            if controls else None)
+        else:
+            # An older standalone worker still provides raw samples.
+            processes = tuple(history.update([ProcessSample(**row) for row in data['samples']], sampled))
+            count, control_rows = len(processes), processes
         return (MemorySnapshot(data['total'], data['available'], data['percent'],
-                               tuple(processes), data['timestamp'], data['unreadable']),
-                data['pressure'])
+                               processes, data['timestamp'], data['unreadable']),
+                data['pressure'], count, control_rows)
+
+    def rows(self, **request):
+        return self._list.call('rows', request)
+
+    def lookup(self, key):
+        return self._reading(self._list.call('lookup', {'key': key}))
+
+    def active(self, keys):
+        return tuple(map(tuple, self._list.call('active', {'keys': keys})))
 
     def replay(self):
         return self._list.call('replay')

@@ -202,6 +202,55 @@ def test_open_capture_folder():
                 raise AssertionError('缺少文件管理器时应提示手动打开目录')
 
 
+def test_device_roles_follow_mount_tree():
+    tree = [
+        {'name': '/dev/sda', 'size': '256G', 'model': ' SSD ', 'ro': False, 'children': [
+            {'name': '/dev/sda1', 'mountpoints': ['/mnt/wslg/distro', '/']},
+            {'name': '/dev/sda2', 'mountpoints': ['[SWAP]']}]},
+        {'name': '/dev/sdb', 'size': '16G', 'ro': '0', 'mountpoints': ['[SWAP]']},
+        {'name': '/dev/sdc', 'size': '722.9M', 'ro': True, 'mountpoints': [None]},
+        {'name': '/dev/sdd', 'size': '1T', 'mountpoints': [None]},
+    ]
+    with (patch('subprocess.check_output', return_value=json.dumps({'blockdevices': tree})),
+          patch.object(Path, 'is_block_device', return_value=True)):
+        rows = DesktopApi._long_trace_devices()
+    assert [row['path'] for row in rows] == ['/dev/sda', '/dev/sdb', '/dev/sdc', '/dev/sdd']
+    assert [row['roles'] for row in rows] == [['system', 'swap'], ['swap'], ['readonly'], []]
+    assert rows[0]['label'] == 'SSD · 256G' and rows[0]['size'] == '256G'
+    assert all(not row['suggested'] for row in rows)
+    legacy = {'blockdevices': [{'name': '/dev/sda', 'mountpoint': '/', 'ro': '1'}]}
+    with (patch('subprocess.check_output', side_effect=[subprocess.CalledProcessError(1, 'lsblk'),
+                                                        json.dumps(legacy)]),
+          patch.object(Path, 'is_block_device', return_value=True)):
+        assert DesktopApi._long_trace_devices()[0]['roles'] == ['system', 'readonly']
+
+
+def test_txt_source_is_bound_to_stopped_session():
+    with tempfile.TemporaryDirectory() as tmp:
+        service = LongTraceService(tmp)
+        service.root.mkdir()
+        raw = Path(tmp) / 'capture.blktrace'
+        raw.write_bytes(record(11, 2, 1, 8 << 20))
+        identifier = 'c' * 32
+        state = dict(id=identifier, directory=tmp, devices=['/dev/sda'], _device_numbers={'/dev/sda': 8 << 20},
+                     pid=42, _cutoff=18, status='stopped', dropped=0, bytes_written=48)
+        path = service.root / (identifier + '.json')
+        _write_state(path, state)
+        source = service.txt_source(identifier)
+        assert source['raw'] == str(raw) and source['bytes'] == 48
+        assert source['pid'] == 42 and source['cutoff'] == 18
+        assert source['devices'] == {'/dev/sda': 8 << 20}
+        assert source['inode'] == raw.stat().st_ino and source['mtime_ns'] == raw.stat().st_mtime_ns
+        for change in ({'status': 'running'}, {'dropped': 1}, {'bytes_written': 47},
+                       {'devices': ['/dev/sdb']}, {'id': 'b' * 32}):
+            _write_state(path, {**state, **change})
+            try:
+                service.txt_source(identifier)
+            except ValueError:
+                continue
+            raise AssertionError(f'不应导出异常会话：{change}')
+
+
 def test_output_directories():
     with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'HOME': tmp}):
         root = Path(tmp)
@@ -394,6 +443,8 @@ def main():
     test_queue_depth_weights_time_and_uses_one_start_stage_per_device()
     test_fio_profile_filters_device_and_orders_requests()
     test_open_capture_folder()
+    test_device_roles_follow_mount_tree()
+    test_txt_source_is_bound_to_stopped_session()
     test_output_directories()
     test_output_rejects_unsafe_home()
     test_collector()

@@ -2687,6 +2687,7 @@ name = "redesk"
 version = "0.1.0"
 dependencies = [
  "blake2",
+ "glib",
  "jwalk",
  "libc",
  "notify",

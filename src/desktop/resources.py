@@ -61,8 +61,10 @@ def _report_json(report):
 
 
 class ProcessService:
-    def __init__(self, on_refresh=None):
+    def __init__(self, on_refresh=None, process_host=None, needs_rows=None):
         self._on_refresh = on_refresh
+        self._needs_rows = needs_rows
+        self._process_count = 0
         self._lock = threading.RLock()
         self._closed = threading.Event()
         self._fast_wake, self._deep_wake = threading.Event(), threading.Event()
@@ -79,7 +81,7 @@ class ProcessService:
             from ..platforms.linux.native_process import NativeProcessMonitor
             from ..platforms.linux.psi import read_pressure
             if native_monitor.available():
-                self._native_process = NativeProcessMonitor()
+                self._native_process = NativeProcessMonitor(process_host)
             else:
                 self._read_pressure = read_pressure
         self._rows = ()
@@ -88,6 +90,7 @@ class ProcessService:
         self._name = ''
         self._generation = 0
         self._details = self._previous_details = self._report = None
+        self._sent_report = self._sent_json = None
         self._sample_at = None
         self._trace = None
         self._block_trace = None
@@ -123,26 +126,39 @@ class ProcessService:
             if wake is not self._closed:
                 wake.clear()
 
+    @property
+    def _native_rows(self):
+        return self._native_process is not None and self._native_process.compact
+
     def _sample_all(self):
+        selected, generation = self._selection()
         if self._native_process:
-            sampled = self._native_process.sample(self._memory_history)
+            controls = self._on_refresh is not None and (self._needs_rows is None or self._needs_rows())
+            sampled = self._native_process.sample(self._memory_history, selected, controls)
             if sampled is None:
                 return
-            snapshot, pressure = sampled
+            snapshot, pressure, count, control_rows = sampled
         else:
             snapshot = sample_memory(self._memory_history)
             pressure = self._read_pressure() if self._read_pressure else None
+            count, control_rows = len(snapshot.processes), snapshot.processes
         with self._lock:
-            if not self._closed.is_set():
-                self._snapshot, self._rows = snapshot, snapshot.processes
-                self._pressure = pressure
-                self._parents = {row.key: row.parent_key for row in snapshot.processes if row.parent_key is not None}
+            if self._closed.is_set():
+                return
+            self._snapshot, self._pressure, self._process_count = snapshot, pressure, count
+            if self._native_rows:
+                # A concurrent selection may already have installed a newer reading.
+                if self._current(selected, generation):
+                    self._rows = snapshot.processes
+            else:
+                self._rows = snapshot.processes
+                self._parents = {row.key: row.parent_key for row in self._rows if row.parent_key is not None}
                 active = {row.key for row in self._rows}
                 self._icons = {key:data for key,data in self._icons.items() if key in active}
                 self._icon_queue = {key:None for key in self._icon_queue if key in active}
                 self._icon_pending.intersection_update(active)
-        if self._on_refresh is not None and not self._closed.is_set():
-            self._on_refresh(snapshot.processes, pressure)
+        if self._on_refresh is not None and control_rows is not None and not self._closed.is_set():
+            self._on_refresh(control_rows, pressure)
 
     def incident_replay(self):
         if self._native_process is None:
@@ -157,11 +173,15 @@ class ProcessService:
         if not isinstance(keys, list) or len(keys)>32:
             raise ValueError('每次最多请求32个可见进程图标')
         keys = tuple(dict.fromkeys(_key(key) for key in keys))
+        native = self._native_rows
+        if native:
+            keys = self._native_process.active(keys)
         with self._lock:
             if self._closed.is_set(): raise ValueError('资源服务已关闭')
-            active = {row.key:row.key for row in self._rows}
-            if any(key not in active for key in keys): raise ValueError('进程已退出或身份已变化')
-            keys = tuple(active[key] for key in keys)
+            if not native:
+                active = {row.key:row.key for row in self._rows}
+                if any(key not in active for key in keys): raise ValueError('进程已退出或身份已变化')
+                keys = tuple(active[key] for key in keys)
             for key in keys:
                 if key not in self._icons and key not in self._icon_pending and len(self._icon_pending)<128:
                     self._icon_pending.add(key)
@@ -180,7 +200,9 @@ class ProcessService:
         except Exception:
             images = {}
         with self._lock:
-            active = {row.key for row in self._rows}
+            # The native snapshot validates each batch before cache lookup;
+            # load_process_icons also rechecks the live boot-time identity.
+            active = set(keys) if self._native_rows else {row.key for row in self._rows}
             for key in keys:
                 self._icon_pending.discard(key)
                 if key not in active or self._closed.is_set(): continue
@@ -193,6 +215,8 @@ class ProcessService:
                         data = b''
                 self._icons[key] = (f'data:{mime};base64,' + base64.b64encode(data).decode('ascii')
                                     if data and len(data) <= 65536 else '')
+            while self._native_rows and len(self._icons) > 512:
+                self._icons.pop(next(iter(self._icons)))
             if self._icon_queue: self._icon_wake.set()
 
     def _selection(self):
@@ -244,13 +268,16 @@ class ProcessService:
                 if self._current(key, generation):
                     self._message = str(error)
 
-    def state(self):
+    def stream_state(self):
+        return self.state(live=True)
+
+    def state(self, *, live=False):
         with self._lock:
             snapshot = self._snapshot
             result = {'total': snapshot.total if snapshot else 0,
                       'available': snapshot.available if snapshot else 0,
                       'percent': snapshot.percent if snapshot else None,
-                      'process_count': len(self._rows), 'pressure': self._pressure,
+                      'process_count': self._process_count, 'pressure': self._pressure,
                       'updated': snapshot.timestamp if snapshot else None, 'selected': None}
             if self._key:
                 row = next((row for row in self._rows if row.key == self._key), None)
@@ -258,20 +285,33 @@ class ProcessService:
                 if details is not None:
                     details['memory'] = _json(summarize_memory(row.points)) if row else None
                     details['cpu_percent'] = cpu_percentage(self._previous_details, self._details)
-                try:
-                    summary = self._summary()
-                except ValueError:
-                    summary = None
+                # AI summaries are generated on demand. The live UI consumes
+                # the bounded report, not a duplicate of its curves and metrics.
+                if live:
+                    if self._report is not self._sent_report:
+                        self._sent_report = self._report
+                        self._sent_json = _report_json(self._report) if self._report else None
+                    report = self._sent_json
+                else:
+                    report = _report_json(self._report) if self._report else None
                 result['selected'] = {'key': list(self._key), 'name': self._name,
                     'rss': row.rss if row else None, 'details': details,
-                    'report': _report_json(self._report) if self._report else None,
-                    'summary': summary, 'trace': self._trace_state(), 'message': self._message,
-                    'block_trace': self._block_trace.snapshot() if self._block_trace else None}
-                result['selected']['report_time_offset'] = time.time() - time.monotonic()
-            return _json(result)
+                    'report': report, 'trace': self._trace_state(), 'message': self._message,
+                    'block_trace': _json(self._block_trace.snapshot()) if self._block_trace else None}
+                if not live:
+                    try:
+                        result['selected']['summary'] = self._summary()
+                    except ValueError:
+                        result['selected']['summary'] = None
+                    result['selected']['report_time_offset'] = time.time() - time.monotonic()
+            return result if live else _json(result)
 
     def rows(self, offset=0, limit=100, query='', sort='rss', tree=False, key=None,
              expand_tree=True, tree_exceptions=None):
+        if self._native_rows:
+            return self._native_process.rows(offset=offset, limit=limit, query=query, sort=sort,
+                                             tree=tree, key=key, expand_tree=expand_tree,
+                                             tree_exceptions=tree_exceptions)
         offset, limit = _page(offset, limit)
         if type(tree) is not bool or type(expand_tree) is not bool:
             raise ValueError('无效的进程树开关')
@@ -330,14 +370,22 @@ class ProcessService:
             return None
         return shlex.join(arguments) if arguments else None
 
-    def select(self, key):
+    def _reading(self, key):
+        if self._closed.is_set():
+            raise ValueError('资源服务已关闭')
+        if self._native_rows:
+            row = self._native_process.lookup(key)
+        else:
+            with self._lock:
+                row = next((row for row in self._rows if row.key == key), None)
+        if row is None:
+            raise ValueError('进程不在已采样列表中，请刷新后重选')
+        return row
+
+    def select(self, key, switch_from=None):
         key = _key(key)
-        with self._lock:
-            if self._closed.is_set():
-                raise ValueError('资源服务已关闭')
-            row = next((row for row in self._rows if row.key == key), None)
-            if row is None:
-                raise ValueError('进程不在已采样列表中，请刷新后重选')
+        previous = _key(switch_from) if switch_from is not None else None
+        row = self._reading(key)
         try:
             if self._native_process:
                 self._native_process.identity(key)
@@ -353,6 +401,14 @@ class ProcessService:
             if self._stopping and key != self._key:
                 raise ValueError('请等待当前进程结束请求返回后再切换')
             if key != self._key:
+                # A late click may arrive before the live frame showing a new
+                # trace. Require consent for this exact old identity, not a flag.
+                trace = self._trace.snapshot() if self._trace is not None else None
+                protected = ((trace is not None and (trace.active or trace.events))
+                             or (self._block_trace is not None
+                                 and (self._block_trace.active or self._block_trace.rows)))
+                if (protected or previous is not None) and previous != self._key:
+                    raise ValueError('跟踪目标已变化，请重新核对当前进程后再切换')
                 if self._block_trace is not None:
                     self._block_trace.close()
                     self._block_trace = None
@@ -363,7 +419,10 @@ class ProcessService:
                     old_trace.close()
                 self._generation += 1
                 self._key, self._name = key, row.name
+                if self._native_rows:
+                    self._rows = (row,)
                 self._details = self._previous_details = self._report = self._sample_at = None
+                self._sent_report = self._sent_json = None
                 self._history.reset()
                 self._message = ''
         self._fast_wake.set()
@@ -382,10 +441,8 @@ class ProcessService:
 
     def ai_context(self, key):
         key = _key(key)
+        row = self._reading(key)
         with self._lock:
-            row = next((row for row in self._rows if row.key == key), None)
-            if row is None:
-                raise ValueError('进程不在已采样列表中，请刷新后重选')
             pressure = _json(self._pressure)
             report = self._report if (key == self._key and self._sample_at is not None
                                       and time.monotonic() - self._sample_at <= 3) else None
@@ -492,12 +549,14 @@ class ProcessService:
                 callback(event.path, source='ptrace' if system.NAME == 'Linux' else 'etw',
                          writer=(key, name, event.timestamp) if write else None)
 
-    def trace(self, enabled=True):
+    def trace(self, enabled=True, key=None):
         if type(enabled) is not bool:
             raise ValueError('无效的跟踪开关')
         with self._lock:
             if self._closed.is_set() or not self._key:
                 raise ValueError('请先选择进程')
+            if key is not None and _key(key) != self._key:
+                raise ValueError('请重新选择要跟踪的进程')
             if enabled:
                 if self._trace is None or not self._trace_requested or self._trace.snapshot().finished:
                     matching_process(self._key)
@@ -589,10 +648,11 @@ class AppService:
 
     def state(self):
         with self._lock:
-            return _json({'busy': self._busy, 'count': len(self._apps), 'error': self._error,
-                    'errors': list(self._errors[:100]), 'stage': self._stage,
-                    'skipped': self._skipped,
-                    'elapsed': time.monotonic() - self._started if self._busy else self._elapsed})
+            return _json({'generation': self._generation, 'busy': self._busy,
+                          'count': len(self._apps), 'error': self._error,
+                          'errors': list(self._errors[:100]), 'stage': self._stage,
+                          'skipped': self._skipped,
+                          'elapsed': time.monotonic() - self._started if self._busy else self._elapsed})
 
     def scan(self, roots=None):
         if roots is not None:
