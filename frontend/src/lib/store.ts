@@ -23,5 +23,3 @@ export const useProcessView = create<{tree:boolean; setTree:(tree:boolean)=>void
 }))
 
 export type BackgroundTask = {id:string; label:string; path:string; detail:string}
-export const useTasks = create<{tasks: BackgroundTask[]; setTasks: (tasks: BackgroundTask[]) => void}>()
-  ((set)=>({tasks:[],setTasks:(tasks)=>set({tasks})}))

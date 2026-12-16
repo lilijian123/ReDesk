@@ -43,7 +43,7 @@ export interface PythonEnvironmentPreview {
 }
 
 export function PythonEnvironments() {
-  const {state, boot} = useDesktop()
+  const {state, boot} = useDesktop('python_environments')
   const scan = state.python_environments
   const {run, busy, error} = useOperation()
   const [roots, setRoots] = useState([boot.home])

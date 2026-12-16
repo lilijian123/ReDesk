@@ -34,6 +34,10 @@ export async function exportTrace(key: Key, device: string): Promise<{path: stri
   return invoke('export_trace', {key, device})
 }
 
+export async function exportTxt(id:string): Promise<{path:string; count:number}|null> {
+  return invoke('export_txt',{id})
+}
+
 export async function exportFio(id:string, device:string, directory:string): Promise<string|null> {
   return invoke('export_fio',{id,device,directory})
 }

@@ -80,6 +80,16 @@ it('设置页区分可选依赖已就绪、缺失、不可用',async()=>{
     expect(host.textContent).toMatch(/filefrag.*已就绪/)
     expect(host.textContent).toMatch(/perf.*已安装但不可用/)
     expect(host.textContent).toContain('sudo apt install python3-apt')
+    const command = host.querySelector<HTMLButtonElement>('button[aria-label="复制命令：sudo apt install python3-apt"]')!
+    const help = command.closest('details')!
+    expect(help.open).toBe(false)
+    await act(async()=>help.querySelector('summary')!.click())
+    expect(help.open).toBe(true)
+    expect(help.textContent).toContain('不会自动执行')
+    const copy = vi.spyOn(navigator.clipboard,'writeText').mockResolvedValueOnce(undefined)
+    await act(async()=>command.click())
+    expect(copy).toHaveBeenCalledWith('sudo apt install python3-apt')
+    expect(desktop).toHaveBeenCalledTimes(1)
   })
 })
 

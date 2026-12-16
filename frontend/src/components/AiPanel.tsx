@@ -30,7 +30,7 @@ export function AiDrawer({input, title, close}: {input:AiRequest; title:string; 
 }
 
 export function AiPanel({input}: {input?:AiRequest}) {
-  const {boot,state:{ai}} = useDesktop()
+  const {boot,state:{ai}} = useDesktop('ai')
   const {run,busy,error} = useOperation()
   const navigate = useNavigate()
   function open(action:AiAction) {
@@ -39,7 +39,7 @@ export function AiPanel({input}: {input?:AiRequest}) {
         const scanPath = await desktop('cleanup_directory_check',{path:action.path})
         navigate('/files',{state:{scanPath}})
       } else {
-        await desktop('process_select',{key:action.key})
+        // The process page verifies the target and confirms any active trace switch.
         navigate('/memory?pid='+action.key[0]+'&created='+action.key[1],{state:{recommendation:action}})
       }
     })

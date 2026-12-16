@@ -5,7 +5,7 @@ import { useLocation, useNavigate, useParams } from 'react-router'
 import { Archive, CheckCircle2, ChevronRight, Info, TriangleAlert, Trash2 } from 'lucide-react'
 import { AiDrawer, AiRowButton } from '../components/AiPanel'
 import { SpaceEstimate } from '../components/SpaceEstimate'
-import { Confirm, ErrorNotice, Pagination, Panel, useDesktop, useOperation } from '../components/ui'
+import { Confirm, ErrorNotice, Pagination, Panel, useDesktopSelection, useOperation } from '../components/ui'
 import type { Calls, FileAi, FileRow, Preview, Workspace } from '../lib/contracts'
 import { formatBytes } from '../lib/format'
 import { desktop, pickFolder } from '../lib/tauri'
@@ -19,9 +19,8 @@ const titles = {cleanup:'分类清理', large:'大文件清理', duplicates:'重
 const risks: Record<string, string> = {low:'低风险', medium:'中风险', high:'高风险 · 仅查看'}
 
 function FileWorkspace({workspace, aiOnly = false, scanPath}: {workspace:Workspace; aiOnly?:boolean; scanPath?:string}) {
-  const {state, boot} = useDesktop()
+  const {state:current, boot} = useDesktopSelection(s=>s.files.workspaces[workspace])
   const navigate = useNavigate()
-  const current = state.files.workspaces[workspace]
   const {run,busy,error} = useOperation()
   const [roots,setRoots] = useState(()=>[...new Set([boot.home, ...current.roots].filter(Boolean))])
   const [included,setIncluded] = useState(scanPath ? [] : current.roots.length ? current.roots : boot.home ? [boot.home] : [])

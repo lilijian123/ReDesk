@@ -1,14 +1,23 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { useQueryClient } from '@tanstack/react-query'
+import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Boot, DesktopState, Fields, Page } from '../lib/contracts'
 import { errorMessage } from '../lib/tauri'
 
-export const DesktopContext = createContext<{boot: Boot; state: DesktopState} | null>(null)
-export function useDesktop() {
-  const value = useContext(DesktopContext)
-  if (!value) throw new Error('桌面状态尚未初始化')
-  return value
+// The shell provides boot data once. Live consumers subscribe only to the
+// fields they display. An explicit snapshot is useful for static previews.
+export const DesktopContext = createContext<{boot: Boot; state?: DesktopState} | null>(null)
+
+export function useDesktopSelection<T>(select:(state:DesktopState)=>T) {
+  const context = useContext(DesktopContext)
+  const query = useQuery({queryKey:['desktop-state'], queryFn:skipToken, select})
+  const state = context?.state ? select(context.state) : query.data
+  if (!context || state===undefined) throw new Error('桌面状态尚未初始化')
+  return {boot:context.boot, state}
+}
+
+export function useDesktop<K extends keyof DesktopState>(...keys:K[]) {
+  return useDesktopSelection(state=>Object.fromEntries(keys.map(k=>[k,state[k]])) as Pick<DesktopState,K>)
 }
 
 export function useOperation() {
@@ -23,7 +32,7 @@ export function useOperation() {
     setError('')
     try {
       await task()
-      await client.invalidateQueries({queryKey:['desktop-state']})
+      await client.invalidateQueries({queryKey:['desktop-feed']})
     } catch (failure) {
       setError(errorMessage(failure))
     } finally {

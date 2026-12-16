@@ -14,7 +14,10 @@ export type QueueDepth = {basis:'D'|'I'|'Q'; window_seconds:number; avg_qd:numbe
 type TraceDistribution = {reads:number; writes:number; sizes:number[];
   lba:{seconds:number; device:string; sector:string; read:boolean}[]}
 export type TraceFeatures = TraceDistribution & {queue_depth?:Record<string,QueueDepth>; device_features?:Record<string,TraceDistribution>}
-export type BlockState = {features?:TraceFeatures|null; active: boolean; stopping: boolean; partial: boolean; status: string; count: number; devices: Record<string, number>; attributed_threads?: number; capture_devices?: string[]}
+export type BlockState = {
+  features?:TraceFeatures|null; active:boolean; stopping:boolean; partial:boolean; status:string; count:number;
+  devices:Record<string,number>; attributed_threads?:number; capture_devices?:string[]; path?:string|null; whole_device?:boolean
+}
 export type FioProfile = {
   device:string; requests:number; read_percent:number; rwmixread:number;
   rw:'randrw'|'randread'|'randwrite'; sequential_percent:number|null;
@@ -22,6 +25,9 @@ export type FioProfile = {
   block_sizes:{bytes:number;requests:number}[]; fio_block_sizes:{bytes:number;percent:number}[];
   avg_iodepth:number|null; depth_basis:'D'|'I'|'Q'|null; iodepth:number;
   size_bytes:number; runtime_seconds:number;
+}
+export type CaptureDevice = {
+  path:string; label:string; suggested:boolean; size?:string; roles?:('system'|'swap'|'readonly')[]
 }
 export type LongTraceOptions = {
   stop_on_close: boolean; stop_on_target_exit: boolean; min_free_bytes?: number;
@@ -51,7 +57,7 @@ export type LimitRuleDraft = Omit<LimitRule, 'id' | 'updated_at'> & {id?: string
 
 export type Selected = {
   key: Key; name: string; rss: number | null; details?: Fields | null;
-  report?: {metrics: Record<string, number | null>; curves: Record<string, Point[]>; threads: Fields[]; open_files: Fields[]; mappings: Fields[]; findings?: Fields[]} | null;
+  report?: {metrics: Record<string, number | null>; curves: Record<string, Point[]>; threads: Fields[]; open_files: Fields[]; mappings: Fields[]; errors?:string[]; findings?: Fields[]} | null;
   trace?: {active: boolean; status?: string; permission_denied?: boolean; events: Fields[]}; block_trace?: BlockState | null; message?: string
 }
 export type FileState = {generation: number; busy: boolean; roots: string[]; status: string; errors: string[]; metrics?: {files:number; bytes:number; completed:boolean; targets:number}; progress?: {done:number; total:number; stage:string; skipped?:number}; duplicates: {busy: boolean; job: number; complete: boolean; message?: string; done?:number; total?:number; stage?:string}}
@@ -70,10 +76,10 @@ export type GrowthEvent = {
   files:{path:string; size_bytes:number; growth_bytes:number; change:'new'|'expanded'; can_recycle:boolean}[];
   suspects:{key:Key; name:string; write_bytes:number|null; path_count:number; evidence:'trace'|'io'}[];
 }
-export type Root = {id: string; path: string; generation: number; status: string; bytes: number | null; limit_bytes: number; over_bytes: number; top_writers: QuotaWriter[]}
+export type Root = {complete?:boolean; monitoring?:boolean; busy?:boolean; errors?:string[]; checked_at?:number|null; id: string; path: string; generation: number; status: string; bytes: number | null; limit_bytes: number; over_bytes: number; top_writers: QuotaWriter[]}
 export type VaultPreview = {token: string; files: {path: string; bytes: number}[]; notes?: {name:string; risk:string; reason:string}[]}
 export type AppRow = {id: string; name: string; publisher: string; version: string; source: string; path: string}
-export type DependencyRow = {id: string; name: string; source: string; config_only: boolean; orphan: boolean; keep: boolean; present?: boolean; uninstall_available?: boolean; version?: string; path?: string}
+export type DependencyRow = {essential?:boolean; framework?:boolean; system?:boolean; id: string; name: string; source: string; config_only: boolean; orphan: boolean; keep: boolean; present?: boolean; uninstall_available?: boolean; version?: string; path?: string}
 export type Dependency = DependencyRow & {dependencies: DependencyRow[]; reverse_dependencies: DependencyRow[]; dependency_status: string; is_dependency?: boolean}
 export type MatrixNode = {id:string; name:string; bytes:number; count:number; directory:boolean; relative:string;
   modified_ns:number|null; share:number; path:string|null}
@@ -128,14 +134,14 @@ export type PressureGuardState = {
 }
 export type DemoState = {running:boolean; path:string; log_bytes:number|null}
 export type DesktopState = {
-  memory: {selected: Selected | null; total: number; available: number; percent: number | null; process_count: number; pressure: PressureSample | null};
+  memory: {updated?:number|null; selected: Selected | null; total: number; available: number; percent: number | null; process_count: number; pressure: PressureSample | null};
   python_environments: PythonEnvironmentState;
   long_trace: LongTraceState;
   files: {workspaces: Record<Workspace, FileState>};
-  apps: {generation: number; busy: boolean; stage: string; error?: string};
+  apps: {skipped?:number; errors?:string[]; generation: number; busy: boolean; stage: string; error?: string};
   dependencies: {generation: number; busy: boolean; stage?: string; error?: string; errors?: string[]; result?: {residues?: Residues}};
-  directories: {generation: number; roots: Root[]; vault: VaultItem[]; growth_latest: string | null};
-  control: {capabilities: {available?: boolean; cpu?: boolean; memory?: boolean; io?: boolean; scope?: string; reason?: string; devices?: {id: string; label: string}[]}; managed: {key: Key; active: boolean; rule?: LimitRuleMatch | null}[]; pressure_guard:PressureGuardState|null};
+  directories: {errors?:string[]; generation: number; roots: Root[]; vault: VaultItem[]; growth_latest: string | null};
+  control: {capabilities: {available?: boolean; cpu?: boolean; memory?: boolean; io?: boolean; scope?: string; reason?: string; devices?: {id: string; label: string}[]}; managed: {key: Key; active: boolean; native?:{group?:string;scope?:string}|null; limits?:ProcessLimits; error?:string; rule?: LimitRuleMatch | null}[]; pressure_guard:PressureGuardState|null};
   ai: {busy: boolean; mode?: Calls['ai'][0]['mode']; request?: number; text?: string; error?: string; target?: string; actions?: AiAction[]};
   demo: DemoState;
 }
@@ -159,6 +165,7 @@ export type Calls = {
   incident_replay: [undefined, ReplaySnapshot];
   unlinked_files: [undefined, UnlinkedSnapshot];
   bootstrap: [undefined, Boot]; state: [undefined, DesktopState];
+  state_sync: [{revision?:number}, {revision:number; state?:DesktopState}];
   system_tools: [undefined, Partial<Record<'blktrace'|'filefrag'|'perf'|'fio'|'python3-apt', 'ready'|'missing'|'unusable'>>];
   python_env_start: [{roots?: string[]}, PythonEnvironmentState];
   python_env_cancel: [undefined, PythonEnvironmentState];
@@ -167,10 +174,10 @@ export type Calls = {
   python_env_recycle: [{token: string; confirmed: true}, {path: string}];
   process_icons: [{keys: Key[]}, {icons: Record<string, string>; pending: boolean}];
   process_rows: [Pagination & {tree?: boolean; expand_tree?: boolean; tree_exceptions?: Key[]; sort?: string; key?: Key}, Page<ProcessRow>];
-  process_select: [{key: Key}, Selected];
+  process_select: [{key: Key; switch_from?: Key}, Pick<Selected,'key'|'name'>];
   process_command_line: [{key: Key}, string|null];
   process_stop: [{key: Key; confirmed: true}, {message: string; exited: boolean}];
-  process_trace: [{enabled: boolean}, unknown];
+  process_trace: [{key: Key; enabled: boolean}, unknown];
   process_limit_apply: [ProcessLimits & {key: Key; confirmed: true}, DesktopState['control']];
   pressure_guard_save: [PressureGuardConfig, PressureGuardConfig];
   pressure_guard_restore: [undefined, null];
@@ -181,7 +188,7 @@ export type Calls = {
   process_limit_rule_save: [LimitRuleDraft, LimitRule];
   process_limit_rule_delete: [{id: string}, null];
   process_limit_clear: [{key: Key; confirmed: true}, DesktopState['control']];
-  long_trace_devices: [{key?:Key}, {path:string; label:string; suggested:boolean}[]];
+  long_trace_devices: [{key?:Key}, CaptureDevice[]];
   long_trace_output: [{devices:string[]}, {directory:string; alternate:string|null}];
   long_trace_start: [{pid:number|null; created?:number|null; devices:string[]; directory:string; options:LongTraceOptions}, LongTraceState];
   long_trace_stop: [{id:string}, LongTraceState];

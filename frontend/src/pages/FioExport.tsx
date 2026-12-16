@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Confirm, ErrorNotice, useOperation } from '../components/ui'
+import { PathCopy } from '../components/PathCopy'
 import type { LongTraceSession } from '../lib/contracts'
 import { formatBytes } from '../lib/format'
 import { desktop, exportFio, pickFolder } from '../lib/tauri'
@@ -19,12 +20,12 @@ export function FioExport({session}: {session:LongTraceSession}) {
   return <div className="capture-export">
     <button disabled={session.status!=='stopped'||!!session.dropped||!session.bytes_written||!session.devices.length}
       onClick={()=>{setCancelled(false);setOpen(true)}}>导出 fio 配置</button>
-    {saved && <p role="status" className="capture-path">{saved}</p>}
+    {saved && <div role="status" className="row">已保存<PathCopy path={saved}/></div>}
     {open && <Confirm title="fio 工作负载画像" confirm="保存 .fio" close={()=>setOpen(false)} busy={busy}
       confirmDisabled={!data||!directory} onConfirm={()=>void run(async()=>{
         setCancelled(false)
         const path = await exportFio(session.id,device,directory)
-        if (path) {setSaved('已保存 '+path);setOpen(false)}
+        if (path) {setSaved(path);setOpen(false)}
         else setCancelled(true)
       })}>
       <label className="row">采集设备 <select aria-label="fio 采集设备" value={device} disabled={busy}
@@ -50,7 +51,7 @@ export function FioExport({session}: {session:LongTraceSession}) {
           const choice=await pickFolder()
           if(typeof choice==='string')setDirectory(choice)
         })}>选择测试文件目录</button>
-        <span className="capture-path" title={directory}>{directory||'尚未选择'}</span>
+        {directory ? <PathCopy path={directory}/> : <span>尚未选择</span>}
       </div>
       <p className="muted">以后手动运行 fio 时，会在所选目录创建并使用独立测试文件，正常结束后删除该文件。</p>
       {cancelled && <p role="status">已取消保存，未写入文件。</p>}
