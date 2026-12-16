@@ -100,7 +100,7 @@ GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1 ./run.sh
 | `python3-apt` | 查询 APT 依赖和孤儿候选 |
 | `fio` | 校验或手动运行导出的压测配置；不影响配置生成 |
 | `snapd` / `flatpak` | 浏览和卸载对应来源的应用 |
-| `xdg-utils` | 在 Linux 桌面打开轨迹所在目录 |
+| `xdg-utils` | 在 Linux 桌面打开轨迹或已核验文件的所在目录 |
 
 ## 核心功能与工程边界
 
@@ -112,10 +112,13 @@ GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1 ./run.sh
 | 文件与环境清理 | 分类查看大文件、重复文件、AI 资产、Python 环境和缓存。回收前复核文件身份；同分区回收通常不立即释放空间，清空后的估算不是释放承诺。 |
 | 已删除仍占用 | 只读检查可见 FD，按设备号和 inode 去重，再按 `st_blocks × 512` 估算占用。权限与扫描预算会限制覆盖，不含仅由内存映射持有、没有可见 FD 的文件。 |
 | 应用清理 | 查看 APT 依赖和卸载残留，按来源使用 APT、Snap 或 Flatpak 卸载。卸载会影响所列应用及依赖，确认前先核对预览；残留项另行核验并回收。 |
-| 可选 AI 分析 | 配置 DeepSeek 后，可发送文件元数据或进程资源摘要。主目录缩写为 `~`，文件内容留在本机；进程命令行仅含程序名和选项名。建议不会自动应用。 |
+| 可选 AI 诊断 | 配置 DeepSeek 后，点击进程或文件旁的 ✧ 生成报告。资源图表来自本地采样，预测仅作文字说明。报告可复制，建议不会自动执行。 |
 
 <details>
-<summary>护栏诊断、异常回放与清理口径</summary>
+<summary>AI 诊断、护栏与清理边界</summary>
+
+- **进程诊断**：发送进程身份和采样摘要（各项趋势最多 30 点）。列表入口还会发送程序名、选项名、cgroup 路径和系统压力等上下文，不发送命令行参数值。可在报告底部核对请求；调整限额和低优先级前需重新核验进程并手动确认。
+- **文件解读**：只发送扫描元数据，最多附 3 个路径样本，主目录缩写为 `~`，不发送文件内容。完成扫描后可核验并打开单文件所在目录，或将该路径从后续分类、大文件、AI 资产和重复文件结果中排除；可在扫描配置中恢复，不影响磁盘空间统计。
 
 - **护栏诊断**：先关闭护栏记录 30 秒对照，再开启后以相同负载记录 30 秒实验。可同时记录选中前台进程的 cgroup。对比分别显示 PSI 停顿时长、avg10 和组级内存事件；整机结果仍会受后台任务影响。切换策略或前台进程离开原 cgroup 将取消当前记录。
 - **资源策略**：护栏跳过关键进程与白名单，压力缓解后恢复。持久化限额按可执行文件路径、进程名、命令行关键词选择规则，同类以最近保存者为准；临时限额优先。
@@ -232,6 +235,7 @@ flowchart LR
   .venv-linux/bin/python -m unittest \
     tools.check_linux_workspace tools.check_python_environments tools.check_process_limit_rules
   .venv-linux/bin/python -m unittest tools.check_process_query tools.check_file_index tools.check_desktop_stream
+  .venv-linux/bin/python -m unittest tools.check_ai_diagnosis tools.check_ai_workspace tools.check_file_actions
   .venv-linux/bin/python -m tools.check_long_trace
   node --experimental-strip-types frontend/tests/sidecar.smoke.ts \
     "src-tauri/binaries/redesk-python-$host_target"

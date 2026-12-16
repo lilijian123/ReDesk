@@ -157,6 +157,22 @@ try {
   }
 
   await scanWorkspace('cleanup')
+  const fileTarget = {
+    workspace:'cleanup',tool:'cleanup',
+    generation:(await desktop('state')).files.workspaces.cleanup.generation,
+    id:(await data('file_rows',{workspace:'cleanup'})).rows[0].id,
+  } as const
+  assert.deepEqual(await desktop('file_exclusions'),[])
+  assert.equal((await call('ai',{mode:'cleanup',file:fileTarget})).ok,false,'missing credentials')
+  assert.equal((await call('file_reveal',fileTarget)).ok,false,'require confirmation')
+  assert.equal((await call('file_exclude',{...fileTarget,path,confirmed:true})).ok,false,'reject caller paths')
+  assert.deepEqual(await desktop('file_exclude',{...fileTarget,confirmed:true}),[path])
+  await scanWorkspace('cleanup')
+  assert.equal((await data('file_rows',{workspace:'cleanup'})).rows.length,0)
+  assert.equal((await call('file_exclude',{...fileTarget,confirmed:true})).ok,false,'reject stale scan')
+  assert.deepEqual(await desktop('file_include',{path,confirmed:true}),[])
+  assert.equal(await readFile(path,'utf8'),'temporary log')
+  await scanWorkspace('cleanup')
   const pressure = (await desktop('state')).memory.pressure
   if (pressure?.memory) {
     assert.equal(typeof pressure.memory.some,'number')

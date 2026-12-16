@@ -5,6 +5,7 @@ import os
 import math
 from pathlib import Path
 import secrets
+import stat
 import threading
 import time
 
@@ -13,7 +14,7 @@ from ..core.analysis import DirectoryEntry
 from ..core.batch import ScanBatch, analyze_batch, build_matrix, record_key, scan_batch
 from ..core.batch_cleanup import execute_batch_cleanup, prepare_batch_cleanup
 from ..core.cleanup import CATEGORIES
-from ..core.files import validate_plain_path
+from ..core.files import FileRecord, validate_plain_path
 from ..core.storage import find_duplicates
 from ..platforms import system
 
@@ -37,6 +38,7 @@ class FileService:
         self._threads = []
         self._closed = False
         self._generation = 0
+        self._installed_generation = None
         self._cancel = threading.Event()
         self._duplicate_cancel = threading.Event()
         self._duplicate_job = 0
@@ -116,6 +118,7 @@ class FileService:
         if kind == 'disk' and system.NAME != 'Windows':
             raise ValueError('当前平台不支持整盘扫描，请选择具体目录')
         exclusions = tuple(map(Path, exclude_paths))
+        files_only = self._purpose in ('cleanup', 'large', 'duplicates')
         paths = []
         for value in roots:
             if not isinstance(value, (str, os.PathLike)) or not str(value).strip():
@@ -132,7 +135,7 @@ class FileService:
             validate_plain_path(path)
             if not path.is_dir():
                 raise ValueError('请选择可访问的目录')
-            if not any(path.is_relative_to(excluded) for excluded in exclusions):
+            if files_only or not any(path.is_relative_to(excluded) for excluded in exclusions):
                 paths.append(path)
         if not paths:
             raise ValueError('所选目录均在扫描排除列表中')
@@ -174,7 +177,14 @@ class FileService:
                 try:
                     batch = scan_batch(paths, cancel=cancel, progress=progress,
                                        minimum_bytes=minimum if self._purpose == 'duplicates' else 0,
-                                       exclude_paths=exclusions)
+                                       exclude_paths=() if files_only else exclusions)
+                    # 矩阵的路径剪枝会跳过整棵目录。单文件仅按普通文件键排除，即使扫描中
+                    # 同名路径变为目录也不会漏扫子项。此时新快照尚未建立索引或参与内容比对。
+                    if files_only and exclusions:
+                        for snapshot in batch.snapshots:
+                            for item in exclusions:
+                                if item.is_relative_to(snapshot.root):
+                                    snapshot.files.pop(item.relative_to(snapshot.root).as_posix(), None)
                     with self._lock:
                         if generation != self._generation:
                             return
@@ -229,6 +239,7 @@ class FileService:
         self._matrix_parents.clear()
         self._metrics = dict(files=len(batch.files), bytes=batch.total_bytes, completed=batch.complete,
                              targets=len(batch.roots), free=batch.free_bytes)
+        self._installed_generation = self._generation
 
     def query_snapshot(self, *, host, fd):
         """One read-only handoff per settled desktop workspace; never a cleanup authority."""
@@ -675,8 +686,41 @@ class FileService:
             # 返回独立容器，调用方无法改写服务端审计记录。
             return [{**report, 'results': [dict(item) for item in report['results']]} for report in self._reports]
 
-    def summary(self, tool='cleanup', group='', id='', scope=''):
+    def _require_generation(self, generation):
+        # 停止任务可能保留旧行用于查看；新代号不能让旧行重新获得操作权限。
+        if (self._closed or type(generation) is not int or generation != self._generation
+                or generation != self._installed_generation):
+            raise ValueError('扫描结果已更新，请重新选择文件')
+
+    def verified_file(self, *, id, generation, tool, scope='') -> Path:
+        """只供打开所在目录、排除扫描；不是清理授权，绝不从请求路径构造目标。"""
         with self._lock:
+            self._available()
+            self._require_generation(generation)
+            compared = not self._duplicate_state['busy'] and self._duplicate_state['complete']
+            if self._busy or not self._batch.complete or (tool == 'duplicates' and not compared):
+                raise ValueError('扫描或比对不完整，请重新扫描')
+            if tool != self._purpose or tool not in self._record_groups or not isinstance(id, str):
+                raise ValueError('文件不属于当前工具')
+            record = self._records.get(id)
+            if (record is None or record not in self._record_groups[tool] or record.root not in self._batch.roots
+                    or scope not in ('', str(record.root))):
+                raise ValueError('文件不属于当前工具或扫描范围')
+            try:
+                path = validate_plain_path(record.path)
+                # 同一次 lstat 核对类型、硬链接数及完整身份，不读取文件内容。
+                info = path.lstat()
+                if (not stat.S_ISREG(info.st_mode) or system.is_link(info) or info.st_nlink != 1
+                        or not info.st_ino or FileRecord.from_stat(path, record.root, info) != record):
+                    raise ValueError('文件身份不匹配')
+            except (OSError, ValueError) as error:
+                raise ValueError('文件已变化、包含链接或无法核实身份，请重新扫描') from error
+            return path
+
+    def summary(self, tool='cleanup', group='', id='', scope='', generation=None):
+        with self._lock:
+            if generation is not None:
+                self._require_generation(generation)
             tool = self._tool(tool)
             record = None
             if id:

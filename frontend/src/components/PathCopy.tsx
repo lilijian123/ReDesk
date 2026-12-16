@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, Copy } from 'lucide-react'
+import { copyText } from '../lib/clipboard'
 import './shared.css'
 
 type PathCopyProps = {path:string; label?:string; iconOnly?:boolean}
@@ -17,23 +18,7 @@ function CopyControl({path,label='复制路径',iconOnly=false}:PathCopyProps) {
     return ()=>clearTimeout(timer)
   },[status])
   async function copy() {
-    try {
-      await navigator.clipboard.writeText(path)
-      setStatus('success')
-    } catch {
-      // Some WebKitGTK versions do not expose navigator.clipboard.
-      const node = trigger.current
-      if (!node) return
-      const field = document.createElement('textarea')
-      field.value=path
-      field.readOnly=true
-      field.style.cssText='position:fixed;opacity:0;pointer-events:none'
-      node.parentElement!.append(field)
-      field.select()
-      try { setStatus(document.execCommand('copy')?'success':'error') }
-      catch { setStatus('error') }
-      finally { field.remove(); node.focus({preventScroll:true}) }
-    }
+    setStatus(await copyText(path,trigger.current)?'success':'error')
   }
   const done = status==='success'
   return <span className="rd-path-copy" data-error={status==='error'} title={path}>

@@ -9,7 +9,8 @@ export default function RequestEditor({text}: {text:string}) {
   const editor = useRef<monaco.editor.IStandaloneCodeEditor | null>(null)
   useEffect(()=>{
     const instance = monaco.editor.create(host.current!, {
-      language:'plaintext',theme:'vs-dark',readOnly:true,automaticLayout:true,wordWrap:'on',
+      language:'plaintext',theme:host.current!.closest('[data-theme="dark"]')?'vs-dark':'vs',
+      readOnly:true,automaticLayout:true,wordWrap:'on',links:false,lineNumbers:'off',folding:false,
       minimap:{enabled:false},scrollBeyondLastLine:false,ariaLabel:'发送给 AI 的数据（只读）',
     })
     editor.current = instance

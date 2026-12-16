@@ -10,7 +10,7 @@ import time
 
 import psutil
 
-from ..core.ai import summarize_report
+from ..core.ai import summarize_report, summarize_trend
 from ..core.memory import MemoryHistory, sample_memory
 from ..core.process_analysis import AnalysisHistory, sample_analysis
 from ..core.processes import (cpu_percentage, matching_process, sample_process_details,
@@ -58,6 +58,18 @@ def _report_json(report):
     for name in ('threads', 'open_files', 'mappings', 'findings', 'errors'):
         result[name] = _json(getattr(report, name)[:200])
     return result
+
+
+def _diagnostic_sample(report, pressure, cgroup=None):
+    """一次性返回本地完整曲线，不写入状态流或外发的抽样摘要。"""
+    rss = report.curves['rss']
+    origin, end = rss[0][0], rss[-1][0]
+    trends = {name: [[at - origin, value] for at, value in report.curves[name]]
+              for name in ('rss', 'cpu_percent', 'read_bps', 'write_bps')}
+    return _json(dict(window_seconds=report.seconds, sample_count=report.samples,
+                      captured_at=time.time() - (time.monotonic() - end),
+                      metrics={name: report.metrics.get(name) for name in (*trends, 'uss', 'threads')},
+                      trends=trends, system_pressure=pressure, cgroup_v2=cgroup))
 
 
 class ProcessService:
@@ -435,9 +447,14 @@ class ProcessService:
             raise ValueError('尚无15秒内的有效进程样本，请等待采样后重试')
         return _json(summarize_report(self._report, system.NAME, self._name))
 
-    def summary(self):
+    def summary(self, key=None):
         with self._lock:
-            return self._summary(), self._report.key
+            if key is not None and _key(key) != self._key:
+                raise ValueError('当前进程已切换，请重新选择分析对象')
+            summary = self._summary()
+            report, pressure = self._report, self._pressure
+        matching_process(report.key)
+        return summary, report.key, _diagnostic_sample(report, pressure)
 
     def ai_context(self, key):
         key = _key(key)
@@ -476,13 +493,11 @@ class ProcessService:
         matching_process(key)
         summary = summarize_report(report, system.NAME, row.name)
         if row.points:
-            stride = max(1, math.ceil(len(row.points) / 30))
-            points = row.points[:-1:stride] + row.points[-1:]
-            summary['trends']['rss_recent'] = [[round(at - points[0][0], 2), rss] for at, rss in points]
+            summary['trends']['rss_recent'] = summarize_trend(row.points)
         summary['process']['cmdline'] = cmdline
         summary.update(cgroup_v2=cgroup, system_pressure=pressure,
                        cmdline_scope='仅提供可执行文件名和选项名，参数值已隐藏。')
-        return _json(summary), key
+        return _json(summary), key, _diagnostic_sample(report, pressure, cgroup)
 
     def stop(self, key, force=False, confirmed=False, descendants=False):
         key = _key(key)

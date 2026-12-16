@@ -1,4 +1,10 @@
 .scan-workspace { display:grid; gap:13px; }
+.scan-file-exclusions { font-size:.875rem;overflow-wrap:anywhere; }
+.scan-file-exclusions summary { cursor:pointer;color:var(--accent);font-weight:600; }
+.scan-file-exclusions>p { margin:.55rem 0;color:var(--muted); }
+.scan-file-exclusions>ul { max-height:14rem;overflow:auto; }
+.scan-file-exclusions li { display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding:.3rem 0; }
+.scan-file-exclusions li button { flex:none; }
 .scan-heading,.scan-section-head,.scan-list-footer,.scan-summary {
   display:flex;align-items:center;justify-content:space-between;gap:.65rem;
 }

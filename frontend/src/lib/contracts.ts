@@ -48,7 +48,22 @@ export type ProcessLimits = {
   cpu_cores?: number | null; cpu_weight?: number | null; memory_high?: number | null; memory_max?: number | null;
   memory_bytes?: number | null; hard_memory?: boolean; device?: string | null; read_bps?: number | null; write_bps?: number | null;
 }
-export type AiAction = {kind:'limit'|'save_rule'; key:Key; limits:ProcessLimits} | {kind:'cleanup'; path:string} | {kind:'low_priority'; key:Key}
+// Only the desktop service can bind a recommendation to a local process identity.
+export type AiAction = {kind:'limit'|'save_rule'; key:Key; limits:Pick<ProcessLimits,'memory_high'>} | {kind:'low_priority'; key:Key}
+export type AiDiagnosis = {
+  status:'stable'|'observe'|'risk'|'high_risk'|'insufficient'; label?:string; summary:string; behavior:string; findings:string[]
+  prediction?:{trend:'stable'|'rising'|'falling'|'fluctuating'|'unknown'; confidence:'low'|'medium'|'high'; description:string}
+  recommendations:{action:'observe'|'set_limit'|'save_rule'|'low_priority'|'reveal'|'exclude'; priority:'primary'|'secondary'; reason:string}[]
+}
+export type AiSample = {
+  metrics:Record<string,number|null>; trends:Record<string,Point[]>; captured_at?:number
+  window_seconds:number; sample_count:number; system_pressure?:PressureSample|null; cgroup_v2?:string|null
+}
+export type AiFileSample = {
+  kind:'file'|'group'; name:string; category:string; risk:string; rule_reason:string; read_only:boolean
+  scan_complete:boolean; keep_one_copy:boolean; file_count:number; total_bytes:number
+  examples:{path:string;bytes:number;modified_ns?:number}[]
+}
 export type LimitRuleMatch = {
   id: string; name: string; dimension: 'exe' | 'name' | 'cmdline'; updated_at: number;
 }
@@ -57,7 +72,8 @@ export type LimitRuleDraft = Omit<LimitRule, 'id' | 'updated_at'> & {id?: string
 
 export type Selected = {
   key: Key; name: string; rss: number | null; details?: Fields | null;
-  report?: {metrics: Record<string, number | null>; curves: Record<string, Point[]>; threads: Fields[]; open_files: Fields[]; mappings: Fields[]; errors?:string[]; findings?: Fields[]} | null;
+  report?: {metrics: Record<string, number | null>; curves: Record<string, Point[]>; seconds?:number; samples?:number;
+    threads: Fields[]; open_files: Fields[]; mappings: Fields[]; errors?:string[]; findings?: Fields[]} | null;
   trace?: {active: boolean; status?: string; permission_denied?: boolean; events: Fields[]}; block_trace?: BlockState | null; message?: string
 }
 export type FileState = {generation: number; busy: boolean; roots: string[]; status: string; errors: string[]; metrics?: {files:number; bytes:number; completed:boolean; targets:number}; progress?: {done:number; total:number; stage:string; skipped?:number}; duplicates: {busy: boolean; job: number; complete: boolean; message?: string; done?:number; total?:number; stage?:string}}
@@ -142,13 +158,14 @@ export type DesktopState = {
   dependencies: {generation: number; busy: boolean; stage?: string; error?: string; errors?: string[]; result?: {residues?: Residues}};
   directories: {errors?:string[]; generation: number; roots: Root[]; vault: VaultItem[]; growth_latest: string | null};
   control: {capabilities: {available?: boolean; cpu?: boolean; memory?: boolean; io?: boolean; scope?: string; reason?: string; devices?: {id: string; label: string}[]}; managed: {key: Key; active: boolean; native?:{group?:string;scope?:string}|null; limits?:ProcessLimits; error?:string; rule?: LimitRuleMatch | null}[]; pressure_guard:PressureGuardState|null};
-  ai: {busy: boolean; mode?: Calls['ai'][0]['mode']; request?: number; text?: string; error?: string; target?: string; actions?: AiAction[]};
+  ai: {busy:boolean; mode?:AiRequest['mode']; request?:number; text?:string; error?:string; target?:string; actions?:AiAction[]; diagnosis?:AiDiagnosis};
   demo: DemoState;
 }
 type WorkspaceCall = {workspace: Workspace}
 type Scoped = WorkspaceCall & {tool?: Workspace; scope?: string}
-export type FileAi = Scoped & ({id: string} | {group: string})
-export type AiRequest = {mode:'analyze'|'predict'} | {mode:'cleanup'; file:FileAi} | {mode:'process'; key:Key}
+export type FileAi = Scoped & {generation?:number} & ({id:string} | {group:string})
+export type FileOperation = {workspace:Workspace; tool:Workspace; generation:number; scope?:string; id:string; confirmed:true}
+export type AiRequest = {mode:'analyze'|'predict'; key?:Key} | {mode:'cleanup'; file:FileAi} | {mode:'process'; key:Key}
 type FileSelection = {groups?: string[]; recommended?: boolean; keep?: 'oldest'|'newest'|'shallowest'; scope?: string; query?: string; minimum?: number}
 export type UnlinkedSnapshot = {
   scanned:number; skipped:number; limited:boolean; allocated:number
@@ -206,6 +223,10 @@ export type Calls = {
   matrix_exclude: [MatrixTarget, string[]];
   matrix_exclusions: [undefined, string[]];
   matrix_include: [{path:string}, string[]];
+  file_reveal: [FileOperation, {path:string}];
+  file_exclude: [FileOperation, string[]];
+  file_exclusions: [undefined, string[]];
+  file_include: [{path:string; confirmed:true}, string[]];
   duplicates: [WorkspaceCall & {scope?: string; minimum: number}, unknown]; duplicates_cancel: [WorkspaceCall, unknown];
   cleanup_preview: [WorkspaceCall & {tool?: Workspace; ids: string[] | FileSelection}, Preview];
   cleanup_execute: [{workspace: Workspace; token: string; confirm_medium: boolean}, Receipt];
@@ -235,12 +256,12 @@ export type Calls = {
     Omit<Boot, 'platform' | 'home' | 'app_sources'>];
   settings_clear_key: [undefined, Omit<Boot, 'platform' | 'home' | 'app_sources'>];
   cleanup_directory_check: [{path:string}, string];
-  ai: [AiRequest, DesktopState['ai']];
+  ai: [AiRequest, DesktopState['ai'] & {snapshot?:AiSample|AiFileSample}];
   ai_request: [{request: number}, {messages: {role: string; content: string}[]}];
-  ai_cancel: [undefined, DesktopState['ai']];
+  ai_cancel: [{request:number}|undefined, DesktopState['ai']];
   demo: [{enabled: boolean}, DemoState];
 }
 export type Action = keyof Calls
-export type Args<A extends Action> = Calls[A][0] extends undefined ? [] : [Calls[A][0]]
+export type Args<A extends Action> = Calls[A][0] extends undefined ? [] : undefined extends Calls[A][0] ? [Calls[A][0]?] : [Calls[A][0]]
 export type Reply<T> = {ok: true; data: T} | {ok: false; error: string}
 export type Transport = <A extends Action>(action: A, ...args: Args<A>) => Promise<Calls[A][1]>

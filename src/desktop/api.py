@@ -135,11 +135,14 @@ class DesktopApi:
             workspace = arguments.pop('workspace', 'cleanup')
             if workspace not in self._file_workspaces:
                 raise ValueError('未知的文件工具')
-            if action == 'scan' and workspace == 'matrix':
-                arguments['exclude_paths'] = self._settings.matrix_exclusions()
+            if action == 'scan':
+                arguments['exclude_paths'] = (self._settings.matrix_exclusions() if workspace == 'matrix'
+                                              else self._settings.file_exclusions())
             if file_routes[action] == 'preview':
                 arguments['native_estimate'] = action == '_cleanup_preview_native' and system.NAME == 'Linux'
             return getattr(self._file_workspaces[workspace], file_routes[action])(**arguments)
+        if action in ('file_reveal', 'file_exclude', 'file_include'):
+            return self._file_action(action, **data)
         if action in ('matrix_vault_preview', 'matrix_exclude'):
             path = self._file_workspaces['matrix'].matrix_target(**data)
             if action == 'matrix_vault_preview':
@@ -149,6 +152,7 @@ class DesktopApi:
             return self._settings.set_matrix_exclusion(data['path'], False)
         routes = {
             'matrix_exclusions': self._settings.matrix_exclusions,
+            'file_exclusions': self._settings.file_exclusions,
             'process_rows': self._processes.rows, 'process_icons': self._processes.icons,
             'process_command_line': self._processes.command_line,
             'process_stop': self._processes.stop,
@@ -204,45 +208,63 @@ class DesktopApi:
                 return operations[action](**data)
         if action == 'block_trace':
             return self._processes.block_trace(**data)
-        if action == 'ai' and data.get('mode') == 'process':
-            key, model = self._settings.credentials()
-            if not key:
-                raise ValueError('请先在设置中保存 DeepSeek API Key。')
-            summary, identity = self._processes.ai_context(data['key'])
-            name, pid = summary['process']['name'], identity[0]
-            subject = identity if system.NAME == 'Linux' else None
-            if subject is not None:
-                config = self._settings.pressure_guard()
-                control = self._control.state()
-                match = name.lower()
-                active = (control.get('pressure_guard') or {}).get('active')
-                summary['can_suggest_low_priority'] = match not in config['allowlist'] + config['low_priority']
-                summary['pressure_guard'] = {
-                    'enabled': config['enabled'], 'threshold': config['threshold'],
-                    'low_priority': match in config['low_priority'], 'allowlisted': match in config['allowlist'],
-                    'protecting_target': bool(active and tuple(active['key']) == identity),
-                }
-            return self._ai.ask(summary, 'process', key, model, f'{name} · PID {pid}', subject)
         if action == 'ai':
-            with self._lock:
-                mode = data.get('mode', 'analyze')
-                subject = None
-                if mode == 'cleanup':
-                    file = dict(data.get('file', {}))
-                    workspace = file.pop('workspace', 'cleanup')
-                    if workspace not in self._file_workspaces:
-                        raise ValueError('未知的文件工具')
-                    summary = self._file_workspaces[workspace].summary(**file)
-                    target = summary.get('name', '清理项')
-                else:
-                    summary, identity = self._processes.summary()
-                    if system.NAME == 'Linux':
-                        subject = identity
-                    target = f'{summary["process"]["name"]} · PID {summary["process"]["pid"]}'
-                key, model = self._settings.credentials()
-                return self._ai.ask(summary, mode, key, model, target, subject)
+            return self._ask_ai(data)
         if action == 'demo': return self._demo(bool(data.get('enabled', True)))
         raise ValueError('不支持的操作')
+
+    def _ask_ai(self, data):
+        mode = data.get('mode', 'analyze')
+        key, model = self._settings.credentials()
+        if not key:
+            raise ValueError('请先在设置中保存 DeepSeek API Key。')
+        if mode == 'cleanup':
+            file = dict(data['file'])
+            workspace = file.pop('workspace', 'cleanup')
+            if workspace not in ('cleanup', 'large', 'duplicates') or file.get('tool', workspace) != workspace:
+                raise ValueError('未知的文件工具')
+            summary = self._file_workspaces[workspace].summary(**{'tool': workspace, **file})
+            result = self._ai.ask(summary, mode, key, model, summary.get('name', '清理项'))
+            return {**result, 'snapshot': summary}
+        if mode not in ('analyze', 'predict', 'process'):
+            raise ValueError('不支持的分析方式')
+        if mode == 'process':
+            summary, identity, sample = self._processes.ai_context(data['key'])
+        else:
+            # 详情入口只发送数值摘要，图表和本地系统压力另走一次性返回值。
+            summary, identity, sample = self._processes.summary(data.get('key'))
+        name, pid = summary['process']['name'], identity[0]
+        subject = identity if system.NAME == 'Linux' else None
+        if mode == 'process' and subject is not None:
+            config = self._settings.pressure_guard()
+            control = self._control.state()
+            match = name.lower()
+            active = (control.get('pressure_guard') or {}).get('active')
+            summary['can_suggest_low_priority'] = match not in config['allowlist'] + config['low_priority']
+            summary['pressure_guard'] = {
+                'enabled': config['enabled'], 'threshold': config['threshold'],
+                'low_priority': match in config['low_priority'], 'allowlisted': match in config['allowlist'],
+                'protecting_target': bool(active and tuple(active['key']) == identity),
+            }
+        result = self._ai.ask(summary, mode, key, model, f'{name} · PID {pid}', subject)
+        return {**result, 'snapshot': sample}
+
+    def _file_action(self, action, *, confirmed=False, **target):
+        if confirmed is not True:
+            raise ValueError('请先核对并确认文件操作')
+        if action == 'file_include':
+            if set(target) != {'path'} or target['path'] not in self._settings.file_exclusions():
+                raise ValueError('文件排除项已失效，请刷新')
+            return self._settings.set_file_exclusion(target['path'], False)
+        workspace = target.pop('workspace', None)
+        if (workspace not in ('cleanup', 'large', 'duplicates') or target.get('tool') != workspace
+                or set(target) - {'tool', 'scope', 'id', 'generation'}):
+            raise ValueError('请从原扫描结果重新选择文件')
+        # 目标始终由本地扫描记录解析；不接受模型或调用方提供的路径。
+        path = self._file_workspaces[workspace].verified_file(**target)
+        if action == 'file_reveal':
+            return DesktopApi._open_folder(path.parent)
+        return self._settings.set_file_exclusion(str(path), True)
 
     @staticmethod
     def _cleanup_directory_check(path):
@@ -318,7 +340,10 @@ class DesktopApi:
         folder = path if kind == 'raw' or path.is_dir() else path.parent
         if not folder.is_dir():
             raise ValueError(f'找不到输出目录 {folder}')
+        return DesktopApi._open_folder(folder)
 
+    @staticmethod
+    def _open_folder(folder):
         # PyInstaller 的私有动态库不应传给系统文件管理器。
         env = os.environ.copy()
         if getattr(sys, 'frozen', False):

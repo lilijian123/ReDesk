@@ -101,18 +101,11 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible { 
 .virtual-header { overflow:hidden;scrollbar-gutter:stable;background:var(--status); }
 .ai-row-button { display:inline-grid;place-items:center;width:2rem;height:2rem;flex:none; }
 button.ai-row-button { padding:0;color:var(--accent); }
-.ai-drawer-heading { display:flex;align-items:start;justify-content:space-between;gap:.75rem; }
-.ai-drawer-heading h2 { min-width:0;overflow-wrap:anywhere; }
-.ai-drawer-heading button { flex:none; }
-.ai-drawer pre { white-space:pre-wrap;overflow-wrap:anywhere; }
 .virtual-row { position:absolute;top:0;inset-inline:0;display:flex;align-items:center;padding:.35rem .25rem;border-bottom:1px solid var(--line); }
 .virtual-row>div,.virtual-row>button { width:100%;min-width:0; }
 .dialog::backdrop { background:#0009; }
 .dialog { position:fixed;margin:auto;width:min(46rem,92vw);max-height:85vh;overflow:auto;padding:1.4rem;border:1px solid var(--line);border-radius:.7rem;background:var(--panel);color:var(--text); }
 .dialog>*+* { margin-block-start:.75rem; }
-.dialog.rule-drawer { inset:0 0 0 auto; margin:0 0 0 auto; height:100dvh; max-height:100dvh; border-radius:0; }
-.rule-drawer .row { flex-wrap:wrap; }
-.rule-drawer .row span { overflow-wrap:anywhere; }
 .confirm-list { max-height:14rem;overflow:auto;overflow-wrap:anywhere; }
 pre { white-space:pre-wrap;overflow-wrap:anywhere; }
 @media(max-width:960px) { .columns { grid-template-columns:1fr; } }

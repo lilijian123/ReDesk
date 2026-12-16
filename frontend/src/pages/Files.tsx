@@ -1,12 +1,12 @@
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ColumnDef, OnChangeFn, SortingState } from '@tanstack/react-table'
 import { useLocation, useNavigate, useParams } from 'react-router'
 import { Archive, CheckCircle2, ChevronRight, Info, TriangleAlert, Trash2 } from 'lucide-react'
 import { AiDrawer, AiRowButton } from '../components/AiPanel'
 import { SpaceEstimate } from '../components/SpaceEstimate'
 import { Confirm, ErrorNotice, Pagination, Panel, useDesktopSelection, useOperation } from '../components/ui'
-import type { Calls, FileAi, FileRow, Preview, Workspace } from '../lib/contracts'
+import type { Calls, FileAi, FileRow, Group, Preview, Workspace } from '../lib/contracts'
 import { formatBytes } from '../lib/format'
 import { desktop, pickFolder } from '../lib/tauri'
 import { PythonEnvironments } from './PythonEnvironments'
@@ -17,6 +17,28 @@ import './cleanup.css'
 
 const titles = {cleanup:'分类清理', large:'大文件清理', duplicates:'重复文件清理', matrix:'空间矩阵分析', ai:'AI 资产'}
 const risks: Record<string, string> = {low:'低风险', medium:'中风险', high:'高风险 · 仅查看'}
+
+function FileExclusions() {
+  const client = useQueryClient()
+  const {data,error:loadError} = useQuery({queryKey:['file-exclusions'],queryFn:()=>desktop('file_exclusions')})
+  const {run,error,busy,clearError} = useOperation()
+  const [selected,setSelected] = useState('')
+  if (!data?.length) return <ErrorNotice error={loadError}/>
+  return <details className="scan-card scan-file-exclusions">
+    <summary>文件扫描排除列表（{data.length}）</summary>
+    <p>这些文件路径将从下次分类、大文件和重复文件扫描结果中排除，不影响空间矩阵。</p>
+    <ul>{data.map(path=><li key={path}><bdi>{path}</bdi>
+      <button type="button" disabled={busy} onClick={()=>{setSelected(path);clearError()}}>移出排除列表</button>
+    </li>)}</ul>
+    {selected && <Confirm title="恢复显示此路径" confirm="确认恢复" required={false} busy={busy}
+      close={()=>setSelected('')} onConfirm={()=>void run(async()=>{
+        client.setQueryData(['file-exclusions'],await desktop('file_include',{path:selected,confirmed:true}))
+        setSelected('')
+      })}>
+      <p><bdi>{selected}</bdi></p><p>下次扫描时生效，不会修改文件。</p><ErrorNotice error={error}/>
+    </Confirm>}
+  </details>
+}
 
 function FileWorkspace({workspace, aiOnly = false, scanPath}: {workspace:Workspace; aiOnly?:boolean; scanPath?:string}) {
   const {state:current, boot} = useDesktopSelection(s=>s.files.workspaces[workspace])
@@ -39,7 +61,7 @@ function FileWorkspace({workspace, aiOnly = false, scanPath}: {workspace:Workspa
   const [reportOpen,setReportOpen] = useState(false)
   const [message,setMessage] = useState('')
   const [relative,setRelative] = useState('')
-  const [ai,setAi] = useState<{file:FileAi; name:string}|null>(null)
+  const [ai,setAi] = useState<{file:FileAi; item:FileRow|Group}|null>(null)
   const [keepRule,setKeepRule] = useState<'oldest'|'newest'|'shallowest'>('shallowest')
   const category = aiOnly ? 'ai' : ''
   const params = {workspace,tool:workspace,scope}
@@ -88,7 +110,8 @@ function FileWorkspace({workspace, aiOnly = false, scanPath}: {workspace:Workspa
     {accessorKey:'name',header:'名称',cell:({row:{original}})=><strong className="scan-ellipsis" title={original.name}>{original.name}</strong>},
     {accessorKey:'path',header:'路径',cell:({row:{original}})=><span className="scan-ellipsis scan-muted" title={original.path}>{original.path}</span>},
     {id:'actions',header:'AI',cell:({row:{original}})=><AiRowButton label="AI 解读文件" target={original.name}
-      onClick={()=>setAi({file:{...params,id:original.id},name:original.name})}/>},
+      aria-description="向 DeepSeek 发送文件路径、大小、时间和风险依据，不含文件内容"
+      onClick={()=>setAi({file:{...params,id:original.id,generation:current.generation},item:original})}/>},
     {accessorKey:'bytes',header:'大小',cell:({row:{original}})=>formatBytes(original.bytes)},
     {accessorKey:'group',header:'类型',cell:({row:{original}})=><span className="scan-ellipsis" title={original.reason}>{groups.data?.find((item)=>item.id===original.group)?.name ?? '—'}</span>},
     {accessorKey:'risk',header:'风险',cell:({row:{original}})=><span className={'scan-tag scan-'+original.risk} title={original.reason}>{risks[original.risk] ?? original.risk}</span>},
@@ -131,6 +154,7 @@ function FileWorkspace({workspace, aiOnly = false, scanPath}: {workspace:Workspa
         onChange={(event)=>setSuggestedPath(event.target.value)}/></label>}
       {minimumControl}
     </ScanSettings>
+    {workspace!=='matrix' && <FileExclusions/>}
     <ScanProgress status={current.duplicates.message||current.status} message={message} active={running}
       stage={current.duplicates.busy?current.duplicates.stage:current.progress?.stage}
       done={current.duplicates.busy?current.duplicates.done??0:current.progress?.done??0}
@@ -185,7 +209,8 @@ function FileWorkspace({workspace, aiOnly = false, scanPath}: {workspace:Workspa
             <button disabled={busy||!enabled||activeGroup.risk==='high'} onClick={()=>void openPreview({
               ...filters,groups:[group],scope,keep:workspace==='duplicates'?keepRule:undefined
             })}>预览分组回收</button>
-            <button onClick={()=>setAi({file:{...params,group},name:activeGroup.name})}>解读分组</button>
+            <button title="向 DeepSeek 发送整个分组的统计、风险依据和最多三个路径样本"
+              aria-haspopup="dialog" onClick={()=>setAi({file:{...params,group,generation:current.generation},item:activeGroup})}>解读分组</button>
           </>}
         </aside>
       </div>
@@ -195,7 +220,7 @@ function FileWorkspace({workspace, aiOnly = false, scanPath}: {workspace:Workspa
         <button onClick={()=>navigate('/files/vault')}>应用回收站</button>
       </ResultMetrics>
     </>}
-    {ai && <AiDrawer input={{mode:'cleanup',file:ai.file}} title={'AI 解读 · '+ai.name} close={()=>setAi(null)}/>}
+    {ai && <AiDrawer input={{mode:'cleanup',file:ai.file}} subject={{kind:'file',item:ai.item}} close={()=>setAi(null)}/>}
     {reportOpen && <Panel title="最近 20 次回收报告">
       <ErrorNotice error={reports.error}/>
       {!reports.data?.length && <p className="muted">暂无报告</p>}

@@ -200,9 +200,10 @@ export function LimitDrawer({target,close}: {target:LimitTarget; close:()=>void}
       </div>
       {caps.reason && <p className="warning">{caps.reason}</p>}
       {linux && caps.reason && <CgroupHelp/>}
-      {recommendation && <p role="status">已填入 AI 建议，核对后再应用。</p>}
+      {recommendation && <p role="status">{recommendation.limits.memory_high!=null ?
+        '已填入 AI 建议的内存软限额，核对后再应用。':'AI 未提供具体数值，请自行填写并核对。'}</p>}
       <form className="memory-settings" onSubmit={preview}>
-        <LimitFields caps={caps} linux={linux} limits={recommendation?.limits??managed?.limits}/>
+        <LimitFields caps={caps} linux={linux} limits={{...managed?.limits,...recommendation?.limits}}/>
         <ErrorNotice error={invalid}/>
         <p className="memory-caution">内存硬限额可能触发 OOM，导致进程终止。</p>
         <div className="memory-inline">

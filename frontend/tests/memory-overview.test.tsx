@@ -86,6 +86,22 @@ it('按完整进程身份跳转时不显示旧明细，避免误操作上一个�
   },undefined,'?pid=73&created=1797000000.38')
 })
 
+it('即使旧快照匹配，建议也必须等进程重验成功才能预填',async()=>{
+  await withMemory(async(host,state,render)=>{
+    state.memory.selected=subject
+    vi.mocked(desktop).mockImplementation(async(action)=>{
+      if (action==='process_rows') return {rows:[],total:0}
+      if (action==='process_select') throw Error('进程已退出')
+      return null
+    })
+    await render()
+    expect(desktop).toHaveBeenCalledWith('process_select',{key})
+    expect(host.textContent).toContain('进程已退出')
+    expect(host.querySelector('dialog[aria-label="设置限额"]')).toBeNull()
+    expect(desktop).not.toHaveBeenCalledWith('process_limit_apply',expect.anything())
+  },{kind:'limit',key,limits:{memory_high:201326592}},'?pid=73&created=1797000000.37')
+})
+
 it('未选进程的行内限额先核验并选中目标，再打开抽屉',async()=>{
   await withMemory(async(host,_,render)=>{
     vi.mocked(desktop).mockImplementation(async(action)=>{

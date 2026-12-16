@@ -3,8 +3,7 @@ import { keepPreviousData, queryOptions, useQueries, useQuery } from '@tanstack/
 import { ArrowUp, ChevronsDownUp, ChevronsUpDown, Cpu, SlidersHorizontal, Sparkles, Square } from 'lucide-react'
 import { useLocation, useSearchParams } from 'react-router'
 import { AdvancedOptions } from '../components/AdvancedOptions'
-import { AiDrawer, AiPanel, AiRowButton } from '../components/AiPanel'
-import { DetailDrawer } from '../components/DetailDrawer'
+import { AiDrawer, AiRowButton } from '../components/AiPanel'
 import { EmptyState } from '../components/EmptyState'
 import { InfoTip } from '../components/InfoTip'
 import { PathCopy } from '../components/PathCopy'
@@ -13,6 +12,7 @@ import { StatusBadge } from '../components/StatusBadge'
 import { Confirm, ErrorNotice, Pagination, useDesktop, useOperation, VirtualRows } from '../components/ui'
 import type { AiAction, Fields, Key, Selected } from '../lib/contracts'
 import { desktop } from '../lib/tauri'
+import { sameProcess } from '../lib/aiReport'
 import { useProcessView } from '../lib/store'
 import { formatBytes } from '../lib/format'
 import { PressurePanel } from './PressurePanel'
@@ -26,7 +26,7 @@ const TraceTerminal = lazy(()=>import('../components/TraceTerminal'))
 const trends = {rss:'RSS',cpu_percent:'CPU',read_bps:'读取',write_bps:'写入'}
 const memoryMetrics = {rss:'驻留内存 RSS',uss:'私有驻留 USS',pss:'按比例分摊 PSS',anonymous:'匿名内存',file_pss:'文件映射 PSS',shared_pss:'共享 PSS',swap:'交换区'}
 type Trend = keyof typeof trends
-type Target = Pick<Selected,'key'|'name'>
+type Target = Pick<Selected,'key'|'name'> & {icon?:string;rss?:number|null}
 type Selection = {key:Key; name?:string; limit?:boolean; fromLink?:boolean; switchFrom?:Key}
 
 function metricValue(name:Trend,value?:number|null) {
@@ -231,12 +231,13 @@ function ProcessDetails({process,onLimit}: {process:Selected; onLimit:(target:Li
     {!!report?.errors?.length && <AdvancedOptions title={'部分指标不可用 · '+report.errors.length}>
       {report.errors.map((line,i)=><p key={i} className="warning">{line}</p>)}
     </AdvancedOptions>}
-    {aiOpen && <DetailDrawer title="AI 分析" onClose={()=>setAiOpen(false)}><AiPanel/></DetailDrawer>}
+    {aiOpen && <AiDrawer subject={{kind:'process',key,name,rss:process.rss,report}} close={()=>setAiOpen(false)}/>}
   </section>
 }
 
-const ProcessList = memo(function ProcessList({selectedKey,focused,clearFocus,hasTrace,onLimit,onAnalysis,onSelect}: {
-  selectedKey?:Key; focused?:Key; clearFocus:()=>void; hasTrace:boolean; onLimit:(target:LimitTarget)=>void; onAnalysis:(target:Target)=>void; onSelect:()=>void
+const ProcessList = memo(function ProcessList({selectedKey,focused,clearFocus,hasTrace,onLimit,onAnalysis,onSelect,onVerified}: {
+  selectedKey?:Key; focused?:Key; clearFocus:()=>void; hasTrace:boolean; onLimit:(target:LimitTarget)=>void; onAnalysis:(target:Target)=>void;
+  onSelect:()=>void; onVerified:(key:Key)=>void
 }) {
   const {run,busy,error} = useOperation()
   const selectedId = selectedKey?.join(':')
@@ -263,10 +264,11 @@ const ProcessList = memo(function ProcessList({selectedKey,focused,clearFocus,ha
     setTree(asTree)
     setPage(0)
   }
-  function select({key,limit,switchFrom}:Selection) {
+  function select({key,limit,switchFrom,fromLink}:Selection) {
     void run(async()=>{
       const target = await desktop('process_select',switchFrom?{key,switch_from:switchFrom}:{key})
       setSwitchTo(undefined)
+      if (fromLink && sameProcess(key,target.key)) onVerified(target.key)
       if (limit) onLimit(target)
       else onSelect()
     })
@@ -363,7 +365,9 @@ const ProcessList = memo(function ProcessList({selectedKey,focused,clearFocus,ha
             <div className="memory-row-actions">
               <button type="button" className="memory-icon" title="设置限额" aria-label={'设置限额 · '+title} aria-haspopup="dialog"
                 disabled={busy} onClick={()=>id===selectedId?onLimit(target):requestSelection({...target,limit:true})}><SlidersHorizontal size={15} aria-hidden="true"/></button>
-              <AiRowButton label="AI 分析与预测" target={title} aria-haspopup="dialog" onClick={()=>onAnalysis(target)}/>
+              <AiRowButton label="AI 分析与预测" target={title}
+                aria-description="向 DeepSeek 发送进程采样、程序与选项名、cgroup 和系统压力摘要"
+                onClick={()=>onAnalysis({...target,rss:row.rss,icon:processIcons.get(id)})}/>
             </div>
           </div>
         }}/>}
@@ -383,7 +387,9 @@ export function MemoryPage() {
   const [limit,setLimit] = useState<LimitTarget>()
   const location = useLocation()
   const applied = useRef('')
-  const recommendation = location.state?.recommendation as Exclude<AiAction,{kind:'cleanup'}> | undefined
+  const recommendation = location.state?.recommendation as AiAction | undefined
+  const [verified,setVerified] = useState<{route:string;key:Key}>()
+  const onVerified = useCallback((key:Key)=>setVerified({route:location.key,key}),[location.key])
   const [params] = useSearchParams()
   const [dismissed,setDismissed] = useState('')
   const clearFocus = useCallback(()=>setDismissed(location.key),[location.key])
@@ -397,7 +403,8 @@ export function MemoryPage() {
   const selected = focused && current?.key.join(':')!==focused.join(':') ? null : current
   const hasTrace = !!(current?.trace?.active || current?.trace?.events.length || current?.block_trace?.active ||
     current?.block_trace?.stopping || current?.block_trace?.count)
-  const suggestion = recommendation?.key.join(':')===selected?.key.join(':') ? recommendation : undefined
+  const ready = !focused || (verified?.route===location.key && sameProcess(focused,verified.key))
+  const suggestion = ready && dismissed!==location.key && sameProcess(recommendation?.key,selected?.key) ? recommendation : undefined
   useEffect(()=>setAnalysis(undefined),[location.key])
   useEffect(()=>{
     if (location.key===applied.current) return
@@ -422,7 +429,7 @@ export function MemoryPage() {
     {limited && <CgroupHelp/>}
     <div className="memory-columns" ref={workbench}>
       <ProcessList key={location.key} focused={focused} clearFocus={clearFocus} selectedKey={current?.key} hasTrace={hasTrace}
-        onAnalysis={setAnalysis} onLimit={setLimit} onSelect={reveal}/>
+        onAnalysis={setAnalysis} onLimit={setLimit} onSelect={reveal} onVerified={onVerified}/>
       <div className="memory-detail" ref={details}>
         <button type="button" className="memory-back" onClick={()=>workbench.current?.scrollIntoView({block:'start'})}>
           <ArrowUp size={14} aria-hidden="true"/>返回进程列表
@@ -434,7 +441,7 @@ export function MemoryPage() {
           </div>}
       </div>
     </div>
-    {analysis && <AiDrawer input={{mode:'process',key:analysis.key}} title={'AI 分析与预测 · '+analysis.name+' · PID '+analysis.key[0]}
+    {analysis && <AiDrawer input={{mode:'process',key:analysis.key}} subject={{kind:'process',...analysis}}
       close={()=>setAnalysis(undefined)}/>}
     {rulesOpen && <RuleDrawer close={()=>setRulesOpen(false)}/>}
     {limit && <LimitDrawer target={limit} close={()=>setLimit(undefined)}/>}
