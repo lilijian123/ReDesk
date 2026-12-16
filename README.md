@@ -3,10 +3,10 @@
 ReDesk 是一款基于 **Tauri 2 + React + TypeScript + Python Sidecar** 的 Linux 桌面资源治理与块 I/O 分析工具。
 
 - **以普通用户启动原生桌面**。源码启动与安装版都由 Tauri 加载内置页面，并使用同一套桌面通信。
-- **用 PSI 和 cgroup v2 预防 OOM**。内存压力升高时，护栏在已委派的子树中临时收紧低优先级进程的 `memory.high`，压力回落后恢复。
+- **用 PSI 和 cgroup v2 缓解内存压力**。内存压力升高时，护栏在已委派的子树中临时收紧低优先级进程的 `memory.high`，压力回落后恢复。
 - **追查 60 秒内的目录空间突增**，把净增长与进程写入记录关联，列出主要增长文件和可回查的嫌疑进程。
 - **回放压力与目录突增事件**，并解释仍占盘的已删除文件和清理后空间为何没有立刻释放。
-- **用真实块轨迹生成回放和压测输入**。从 `blktrace` 采集结果预览 I/O 特征，并导出 MQSim 轨迹或 fio 测试配置。
+- **用真实块轨迹生成回放和压测输入**。从 `blktrace` 采集结果预览 I/O 特征，并导出 TXT 请求明细、MQSim 轨迹或 fio 测试配置。
 - **在列表里用 DeepSeek 解读文件与进程**，依据文件元数据解释清理风险，结合进程资源样本预测趋势。可执行建议沿用桌面核对流程。
 
 ## 项目目录结构
@@ -26,13 +26,15 @@ ReDesk/
 │   ├── tauri.conf.json                静态页面、Sidecar 和 Debian 打包
 │   ├── capabilities/                  主窗口权限
 │   ├── src/main.rs                    宿主、原生保存框与事件转发
+│   ├── src/state_stream.rs            状态基线、版本与增量更新
 │   ├── src/native/                    Linux 原生实现
 │   │   ├── mod.rs                     Linux 原生路由
 │   │   ├── scanner.rs                 目录扫描、空间矩阵和查重入口
+│   │   ├── scanner/                   驻留索引、工作区隔离和分页查询
 │   │   ├── reclaim.rs                 清理条目身份核验与块占用估算
 │   │   ├── unlinked.rs                已删除仍打开文件的只读诊断
 │   │   ├── sys_monitor.rs             进程、压力和目录监听入口
-│   │   ├── sys_monitor/replay.rs      压力与进程写入事件回放窗口
+│   │   ├── sys_monitor/               进程快照、树查询、资源历史和事件回放
 │   │   └── trace.rs                   块轨迹分析与导出入口
 │   └── sidecar/entry.py               Python 桌面服务与工作进程入口
 ├── src/                               Python 服务与核心逻辑
@@ -50,47 +52,47 @@ ReDesk/
 
 ```mermaid
 flowchart LR
-  subgraph Frontend["前端渲染层 · React + Query / Zustand"]
-    UI["React 页面"]
-    State["React Query / Zustand"]
+  UI["React 页面与任务栏"]
+  State["React Query 状态缓存"]
+  subgraph Host["Tauri 2 · Rust 宿主"]
+    Gateway["桌面命令"]
+    Process["进程快照与树查询"]
+    Index["文件索引与分页"]
+    Stream["状态基线与版本"]
+    Export["轨迹导出与原生保存框"]
   end
-  subgraph Host["Tauri Rust 宿主"]
-    Gateway["IPC 网关"]
-    Export["Rust fio 生成 / 原生保存框"]
-  end
-  subgraph Workers["Python Sidecar 与独立 Worker"]
-    Api["Python API / 应用 / 环境 / AI"]
-    Settings["本地设置"]
+  subgraph Service["Python Sidecar 与独立工作进程"]
+    Api["桌面业务与操作核验"]
+    Settings["配置、应用、环境与 AI"]
     Scan["Rust 扫描与查重"]
-    Monitor["Rust 进程与目录监测"]
-    Trace["独立长时采集 / 转换"]
+    Monitor["Rust 资源管控与目录监测"]
+    Trace["长时采集与转换"]
   end
-  subgraph Linux["Linux 内核与系统工具"]
-    Proc["/proc · PSI"]
-    Cgroup["cgroup v2"]
-    FS["文件系统 · inotify"]
-    Tools["blktrace · blkparse · perf · filefrag"]
-  end
-  UI -->|desktop_call| Gateway
+  UI --> Gateway
+  Gateway -->|process_rows| Process
+  Gateway -->|file_rows / file_groups| Index
   Gateway -->|JSON Lines| Api
-  Gateway -->|fio 画像和保存| Export
-  Api -->|轨迹来源| Export
+  Gateway --> Export
+  Api -->|会话来源| Export
+  Api -->|按需读取采样| Process
+  Api -->|只读交接| Index
   Api --> Settings
   Api --> Scan
   Api --> Monitor
   Api --> Trace
-  Api -->|短时采集| Tools
-  Api -->|服务状态| Gateway
-  Gateway -->|python-state| State
-  State -->|更新页面| UI
-  Scan --> FS
-  Monitor --> Proc
-  Monitor --> Cgroup
-  Monitor --> FS
-  Trace --> Tools
+  Api -->|首帧与变化项| Stream
+  Stream -->|desktop-update| State
+  State --> UI
+  Process --> Proc["/proc · PSI"]
+  Monitor --> OS["cgroup v2 · inotify"]
+  Scan --> FS["文件系统"]
+  Trace --> Devices["blktrace · blkparse"]
 ```
 
-普通请求经 `desktop_call` 进入 Tauri，宿主与 Python Sidecar 通过 JSON Lines 交换请求和状态。Tauri 将状态转发为 `python-state`，React Query 更新服务数据，Zustand 管理任务条。长时采集默认可在关窗后继续，也可选择关窗即停。转换由独立进程执行，重开后可查看会话进度。Python 设置服务在锁内通过临时文件原子替换配置，再将规则和阈值传给 Rust 工作进程。
+- **进程**：Linux 宿主从同一份采样构建进程树、五种排序和约 60 秒的 RSS 历史。查询当前页不再经由 Python。启用限额规则、护栏等功能时，Sidecar 按需读取进程身份、名称和 RSS。选中进程的详细分析仍按原有权限采样。
+- **文件**：分类清理、大文件、重复文件各自缓存扫描结果。首次查询通过匿名内存文件交接显示字段，后续筛选、排序和分页在 Rust 完成。重新扫描、查重或执行清理会使旧索引失效。单个工作区最多接收 120 万条、65,536 组，交接文件与索引文本分别限制为 128 MiB。超限或无法交接时回退到 Python 查询，不截断清单。索引不授权删除。
+- **状态**：Sidecar 首次发布完整快照，之后把同一轮的变化打包发送。宿主按版本合并，页面只订阅所需字段。页面加载、漏帧或恢复连接时通过 `state_sync` 补齐状态；兼容未协商增量协议的 `python-state`。任务栏从当前状态计算，Zustand 保留主题、进程树等界面偏好。
+- **后台任务**：长时采集默认关窗后继续，也可在高级设置中选择关窗即停。MQSim 转换独立执行，重开后可查看进度。设置服务在锁内原子替换配置，再将规则和阈值传给 Rust 工作进程。
 
 ## 前置依赖与环境要求
 
@@ -209,13 +211,13 @@ GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1 ./run.sh
 
 | 功能模块 | 可用操作 |
 | --- | --- |
-| 内存监测 | 每秒刷新资源和进程列表。进程树支持单分支展开和折叠、全部展开和折叠，刷新时按 PID 和启动时间保留状态。查看 RSS、CPU、读写速率、内存构成、线程、打开文件和内存映射。 |
+| 内存监测 | 顶部展示内存、PSI、Swap/ZRAM 和 OOM 护栏。每秒刷新，按 PID 与启动时间保持分支状态。选择进程后切换概览、内存、线程、文件和 I/O；展开进程信息时再读取命令行。 |
 | 行内 AI | 在文件列表解读用途与清理或迁移风险，可核对建议的清理目录。在进程列表解读行为与资源趋势，可核对预填的限额或低优先级设置。未配置密钥时可从抽屉进入设置。 |
 | 文件清理与空间矩阵 | 分类清理、大文件、重复文件及 AI 资产查看。空间矩阵支持下钻、面包屑返回、预览移入应用回收站和添加扫描排除项。 |
-| 目录配额 | 查看目录占用、最近 60 秒活跃写入进程 Top 3 和空间突增时间线，可定位进程并预览回收符合条件的大文件。 |
+| 目录配额 | 占用条显示阈值和预警。打开目录详情后查看文件、最近 60 秒活跃写入进程 Top 3 和突增时间线，定位进程或预览可回收的大文件。 |
 | 环境清理 | 识别 venv、Conda、Poetry、Pipenv、Python 字节码和 pip/uv 缓存，显示空间占用和清理优先级。符合条件的项目可预览回收。 |
-| 应用清理 | 查看桌面应用、APT 依赖及卸载残留。支持确认后卸载 APT、Snap 和 Flatpak 软件。高、中、低置信度分开展示，默认只勾选高置信度的可回收项。 |
-| 块 I/O 追踪 | 短时支持 perf 进程树、blktrace 指定 PID、ext4 文件和整设备模式。长时捕获支持后台转换，提供 I/O 特征预览、MQSim 导出和 fio 配置导出。 |
+| 应用清理 | 按名称搜索应用或软件包，查看 APT 依赖及卸载残留。卸载前核对软件、影响范围和风险，支持 APT、Snap 和 Flatpak。高、中、低置信度分开展示，默认只勾选高置信度的可回收项。 |
+| 块 I/O 追踪 | 短时支持 perf 进程树、blktrace 指定 PID、ext4 文件和整设备模式。长时采集用设备卡显示系统盘、交换区和只读标志，按需展开缓冲、磁盘预留与退出策略。可查看吞吐量、IOPS 和 I/O 特征。 |
 
 ### 进程身份、限额与压力护栏
 
@@ -225,7 +227,7 @@ GDK_BACKEND=x11 WEBKIT_DISABLE_DMABUF_RENDERER=1 ./run.sh
 
 ### 护栏效果诊断与开关对照
 
-在「内存监测 → 系统压力与 ZRAM → 护栏效果诊断」查看当前接管和最近 12 次已恢复记录。时间线显示目标 PID、cgroup、触发时的系统 PSI、前后的 `memory.high`，以及组级 `memory.events` 中 `high`、`max`、`oom` 的计数增量。缺少可读的 `memory.pressure` 时，仍可查看系统 PSI 和可读的内存事件计数。
+在「内存监测 → 护栏诊断」查看当前接管和最近 12 次已恢复记录。时间线显示目标 PID、cgroup、触发时的系统 PSI、前后的 `memory.high`，以及组级 `memory.events` 中 `high`、`max`、`oom` 的计数增量。缺少可读的 `memory.pressure` 时，仍可查看系统 PSI 和可读的内存事件计数。
 
 先关闭护栏并记录 30 秒对照组，再开启护栏并记录 30 秒实验组。两次运行相同负载。记录对照组前可选中前台进程并勾选记录其 cgroup，实验组沿用该进程与 cgroup。对照结果包含内存 PSI `some`、`full` 的 `total` 增量、avg10 样本均值和护栏接管组的 `high` 增量。减少量为关闭值减开启值。前台组数据包括同组任务，整机数据包括后台任务。切换策略或前台进程离开原组会取消正在记录的窗口。记录保留在本次应用运行期间。
 
@@ -274,7 +276,7 @@ with tempfile.TemporaryDirectory(prefix="redesk-demo-") as directory:
 
 「打开原始目录」和「打开 MQSim 目录」都指向该会话目录。WSL 优先使用 Windows 文件资源管理器，Linux 桌面依次尝试 `xdg-open` 和 `gio open`。Ubuntu 可安装 `xdg-utils` 并配置默认文件管理器。
 
-`capture.blktrace` 用文本编辑器打开会显示乱码。进入会话目录后，可用 `blkparse -i - < capture.blktrace | less` 查看事件。点击「转换为 MQSim」后，只有匹配到可导出读写请求的设备才会生成对应的 `.trace` 文件。指定 PID 时，原始文件有数据也可能没有匹配该主线程的请求。
+`capture.blktrace` 用文本编辑器打开会显示乱码。进入会话目录后，可用 `blkparse -i - < capture.blktrace | less` 查看事件。点击「导出 MQSim」后，只有匹配到可导出读写请求的设备才会生成对应的 `.trace` 文件。指定 PID 时，原始文件有数据也可能没有匹配该主线程的请求。
 
 ### 采集护栏、队列深度与导出格式
 
@@ -282,6 +284,7 @@ with tempfile.TemporaryDirectory(prefix="redesk-demo-") as directory:
 
 I/O 特征预览包括读写比例、块大小分布、LBA 抽样、队列深度均值和峰值。队列深度按设备匹配派发与完成事件（`D → C`）。缺少派发事件时优先尝试 `I → C`，再尝试 `Q → C`，页面会标注包含排队时间的回退口径。存在派发事件但无法匹配完成时，该设备没有可用的队列深度结果。
 
+- **TXT** 适用于已停止且无已知事件丢失的长时会话。按原始顺序流式写出下发的读写请求（`D` 事件），不是时间排序后的回放文件。制表符分隔的六列为 `time_ns`（内核时间戳）、`device`、`pid`、`rw`（R/W）、`lba`（512 字节扇区）和 `bytes`。指定进程时仅保留会话生存边界内的主线程请求。请在支持硬链接的本地目录选择新文件名，不覆盖已有文件。
 - **MQSim** 的无表头五列依次是相对时间（纳秒）、设备号（固定为 `0`）、起始 LBA、512 字节扇区数、读写标记（读 `1`、写 `0`）。长时多设备转换按设备分别导出，共用时间原点。回放时在工作负载配置中填写 `File_Path`，将 `Time_Unit` 设为 `NANOSECOND`，同时确保仿真设备的地址范围覆盖轨迹。
 - **fio** 可从已停止且无已知事件丢失的长时会话导出。选定设备和可写测试目录后，原生保存框生成 `.fio` 文件。配置根据轨迹估算随机比例（`percentage_random`）、块大小分布（`bssplit`）和队列深度（`iodepth`）。混合读写配置还会写入读请求百分比（`rwmixread`）。保存为 `workload.fio` 后可在该文件所在目录运行 `fio --parse-only ./workload.fio` 校验配置语法，手动运行配置才会产生实际读写负载。
 
@@ -292,14 +295,16 @@ I/O 特征预览包括读写比例、块大小分布、LBA 抽样、队列深度
 | 检查项 | 执行命令 | 验证目标 |
 | --- | --- | --- |
 | TypeScript | `npm --prefix frontend run react:check` | 页面与桌面通信类型 |
-| 前端单测 | `npm --prefix frontend run test:unit` | 桌面通信、文件对话框与前端格式化 |
+| 前端单测 | `npm --prefix frontend run test:unit` | 状态订阅、键盘交互、风险确认、筛选与导出 |
 | 桌面构建 | `REDESK_PYTHON="$PWD/.venv-linux/bin/python" npm --prefix frontend run build:desktop` | 静态资源构建与目标平台 Sidecar 打包 |
 | Rust 检查 | `cargo check --locked --manifest-path src-tauri/Cargo.toml` | 锁定依赖下的宿主与原生模块编译检查 |
 | Rust 单测 | `cargo test --locked --manifest-path src-tauri/Cargo.toml` | 原生路由、扫描、系统监测与轨迹导出 |
 | Rust 可执行文件 | `cargo build --locked --manifest-path src-tauri/Cargo.toml` | 生成后续检查使用的 `redesk` 工作进程 |
 | Python 功能检查 | `.venv-linux/bin/python -m unittest tools.check_linux_workspace tools.check_python_environments tools.check_process_limit_rules` | 扫描对照、文件身份、目录监测、环境清理和限额规则 |
+| 原生查询与事件 | `.venv-linux/bin/python -m unittest tools.check_process_query tools.check_file_index tools.check_desktop_stream` | 身份校验、工作区隔离、只读回退、状态更新与缓存失效 |
 | 长时轨迹检查 | `.venv-linux/bin/python -m tools.check_long_trace` | 长时轨迹解码、采集护栏与导出 |
 | 打包后通信 | `node --experimental-strip-types frontend/tests/sidecar.smoke.ts "src-tauri/binaries/redesk-python-$host_target"` | 打包后二进制的 JSON Lines 请求、事件与任务生命周期 |
+| 增量通信 | `REDESK_STATE_STREAM=1 node --experimental-strip-types frontend/tests/sidecar.smoke.ts "src-tauri/binaries/redesk-python-$host_target"` | 验证增量推送、补帧与异常恢复 |
 
 ```bash
 (
@@ -322,8 +327,11 @@ I/O 特征预览包括读写比例、块大小分布、LBA 抽样、队列深度
 
   .venv-linux/bin/python -m unittest \
     tools.check_linux_workspace tools.check_python_environments tools.check_process_limit_rules
+  .venv-linux/bin/python -m unittest tools.check_process_query tools.check_file_index tools.check_desktop_stream
   .venv-linux/bin/python -m tools.check_long_trace
   node --experimental-strip-types frontend/tests/sidecar.smoke.ts \
+    "src-tauri/binaries/redesk-python-$host_target"
+  REDESK_STATE_STREAM=1 node --experimental-strip-types frontend/tests/sidecar.smoke.ts \
     "src-tauri/binaries/redesk-python-$host_target"
 )
 ```
