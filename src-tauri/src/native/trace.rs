@@ -393,6 +393,7 @@ fn worker(mode: &str, input: &mut impl BufRead, output: &mut impl Write) -> Resu
                 "fio" => fio::from_source(options),
                 _ => mqsim::export(
                     Path::new(string(&options["directory"])?),
+                    options["raw"].as_str().map(Path::new),
                     devices(&options)?,
                     pid(&options)?,
                     options["cutoff"].as_u64().unwrap_or(0),

@@ -103,13 +103,14 @@ fn merge(
 
 pub(super) fn export(
     directory: &Path,
+    raw: Option<&Path>,
     devices: Vec<(String, u32)>,
     pid: Option<u32>,
     cutoff: u64,
     mut progress: impl FnMut(u64, u64) -> Result<(), String>,
 ) -> Result<Value, String> {
     let result = (|| -> io::Result<Value> {
-        let source = File::open(directory.join("capture.blktrace"))?;
+        let source = File::open(raw.unwrap_or(&directory.join("capture.blktrace")))?;
         let mut reader =
             RecordReader::new(BufReader::with_capacity(PROGRESS_BYTES as usize, source));
         let mut targets = Vec::new();

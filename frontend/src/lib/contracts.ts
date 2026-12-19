@@ -43,7 +43,7 @@ export type LongTraceSession = {
   export:{status:'idle'|'running'|'done'|'failed'; processed_bytes:number; total_bytes:number; rows:number; path:string|null; paths:string[]; error:string|null};
   error:string|null;
 }
-export type LongTraceState = {sessions:LongTraceSession[]}
+export type LongTraceState = {sessions:LongTraceSession[]; unreadable_sessions?:number; unreadable_files?:string[]}
 export type ProcessLimits = {
   cpu_cores?: number | null; cpu_weight?: number | null; memory_high?: number | null; memory_max?: number | null;
   memory_bytes?: number | null; hard_memory?: boolean; device?: string | null; read_bps?: number | null; write_bps?: number | null;

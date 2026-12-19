@@ -188,8 +188,8 @@ def ingest_export(database, source, total, progress, pid=None, cutoff=0):
     return rows
 
 
-def export_mqsim(directory, device_numbers, progress, pid=None, cutoff=0):
-    raw = directory / 'capture.blktrace'
+def export_mqsim(directory, device_numbers, progress, pid=None, cutoff=0, *, raw=None):
+    raw = raw if raw is not None else directory / 'capture.blktrace'
     total = raw.stat().st_size
     staging = directory / 'export.sqlite'
     with closing(sqlite3.connect(staging)) as database, raw.open('rb') as source:

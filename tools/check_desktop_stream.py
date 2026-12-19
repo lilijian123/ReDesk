@@ -148,7 +148,8 @@ class TraceDisplayTest(unittest.TestCase):
             service.root.mkdir()
             path = service.root / ('1' * 32 + '.json')
             session = {'id': path.stem, 'status': 'stopped', 'started_at': 2, 'bytes_written': 20,
-                       'export': {'status': 'idle'}, '_worker': [10, 20]}
+                       'export': {'status': 'idle'}, 'options': {}, 'samples': [], 'devices': [],
+                       'read_count': 1, 'write_count': 0, '_worker': [10, 20]}
             long_trace._write_state(path, session)
             with patch.object(long_trace, '_read_state', wraps=long_trace._read_state) as read:
                 for _ in range(5):

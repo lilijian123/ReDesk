@@ -234,7 +234,7 @@ flowchart LR
 
   .venv-linux/bin/python -m unittest \
     tools.check_linux_workspace tools.check_python_environments tools.check_process_limit_rules
-  .venv-linux/bin/python -m unittest tools.check_process_query tools.check_file_index tools.check_desktop_stream
+  .venv-linux/bin/python -m unittest tools.check_process_query tools.check_file_index tools.check_desktop_stream tools.check_trace_recovery
   .venv-linux/bin/python -m unittest tools.check_ai_diagnosis tools.check_ai_workspace tools.check_file_actions
   .venv-linux/bin/python -m tools.check_long_trace
   node --experimental-strip-types frontend/tests/sidecar.smoke.ts \

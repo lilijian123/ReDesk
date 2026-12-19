@@ -27,7 +27,7 @@ const devices = ['/dev/sda']
 // 在 act 内推进 React Query 的通知队列，避免异步刷新跨过表单操作。
 const flushQueries = () => act(async()=>{await vi.advanceTimersByTimeAsync(10)})
 
-async function withCapture(check:(host:HTMLElement)=>Promise<void>, override?:Partial<LongTraceSession>, short?:Selected) {
+async function withCapture(check:(host:HTMLElement)=>Promise<void>, override?:Partial<LongTraceSession>, short?:Selected, unreadable=0) {
   vi.useFakeTimers()
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true)
   const client = new QueryClient({defaultOptions:{queries:{retry:false,staleTime:Infinity}}})
@@ -42,7 +42,7 @@ async function withCapture(check:(host:HTMLElement)=>Promise<void>, override?:Pa
     export:{status:'idle',paths:[],processed_bytes:0,total_bytes:0,rows:0,path:null,error:null},...override,
   }
   const value = {boot:{long_trace_min_free_mib:2048},state:{memory:{selected:null},
-    long_trace:{sessions:override?[session]:[]}}} as unknown as React.ContextType<typeof DesktopContext>
+    long_trace:{sessions:override?[session]:[],unreadable_sessions:unreadable,unreadable_files:['invalid.json']}}} as unknown as React.ContextType<typeof DesktopContext>
   vi.mocked(desktop).mockImplementation(async action=>{
     if (action==='process_rows') return {rows:[{id:key.join(':'),key,name:'ollama'}],total:1}
     if (action==='long_trace_devices') return [
@@ -224,4 +224,20 @@ it('重开短时追踪时保留整盘范围和风险，停止不提交旧文件�
     expect(host.querySelector('[role=alert]')?.textContent).toContain('数据不完整')
     expect(button(host,'导出 MQSim .trace').disabled).toBe(true)
   },undefined,{...process,block_trace:{...block_trace,active:false,partial:true,status:'数据不完整',count:1,devices:{'8,32':1}}})
+})
+
+it('reports unreadable history without hiding healthy sessions',async()=>{
+  await withCapture(async host=>{
+    expect(host.textContent).toContain('2 条采集记录无法读取')
+    expect(host.textContent).toContain('invalid.json')
+    expect(host.querySelector('select[aria-label="采集会话"]')).not.toBeNull()
+  }, {status:'stopped'}, undefined, 2)
+})
+
+it('旧采集只有单个 MQSim 路径时仍能打开采集页',async()=>{
+  const legacy = {status:'done',path:directory+'/sda.trace',rows:3,processed_bytes:144,total_bytes:144,error:null}
+  await withCapture(async host=>{
+    expect(button(host,'打开 MQSim 目录')).toBeDefined()
+    expect(host.textContent).toContain(directory+'/sda.trace')
+  },{export:legacy as LongTraceSession['export']})
 })

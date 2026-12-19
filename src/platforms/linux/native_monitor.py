@@ -1,4 +1,5 @@
 """Private JSON Lines transport for stateful Linux monitor workers."""
+from contextlib import suppress
 import json
 import os
 import shutil
@@ -16,10 +17,13 @@ class Worker:
         self._domain = domain
         self._process = None
         self._closed = False
+        self._lost_control = False
         self._lock = Lock()
 
     def call(self, action, payload=None):
         with self._lock:
+            if self._lost_control:
+                raise ValueError('原生资源控制器已退出，请核对现有限额并重启 ReDesk')
             if self._closed:
                 raise ValueError('系统监测服务已关闭')
             if self._process is None:
@@ -34,13 +38,40 @@ class Worker:
                 process.stdin.flush()
                 line = process.stdout.readline()
             except (BrokenPipeError, OSError) as error:
+                self._lost(process)
                 raise ValueError('系统监测工作进程已退出') from error
             if not line:
+                self._lost(process)
                 raise ValueError('系统监测工作进程已退出')
             reply = json.loads(line)
             if not reply['ok']:
                 raise ValueError(reply['error'])
             return reply['data']
+
+    def _lost(self, process):
+        # No request is replayed. Losing the cgroup controller also loses its
+        # ownership state; starting an empty controller would misreport limits.
+        self._process = None
+        self._lost_control = self._domain == 'control'
+        for stream in (process.stdin, process.stdout):
+            with suppress(OSError):
+                stream.close()
+        try:
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            with suppress(OSError):
+                process.terminate()
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                with suppress(OSError):
+                    process.kill()
+                with suppress(OSError, subprocess.TimeoutExpired):
+                    process.wait(timeout=2)
+            except OSError:
+                pass
+        except OSError:
+            pass
 
     def close(self):
         with self._lock:

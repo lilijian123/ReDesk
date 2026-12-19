@@ -1,7 +1,9 @@
 """Persistent Linux block capture, with a separate unprivileged worker."""
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from functools import lru_cache
 import json
+import math
+import errno
 import os
 from pathlib import Path
 import re
@@ -39,6 +41,19 @@ def _write_state(path, state):
 
 def _read_state(path):
     return json.loads(path.read_text(encoding='utf-8'))
+
+
+def _revision(info):
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def _checked_raw(state):
+    raw = Path(state['directory']) / 'capture.blktrace'
+    info = raw.lstat()
+    if (not stat.S_ISREG(info.st_mode) or not info.st_size or info.st_size != state['bytes_written']
+            or ('_raw_revision' in state and _revision(info) != state['_raw_revision'])):
+        raise ValueError('原始采集为空或已变化，无法导出')
+    return raw, info
 
 
 def _process_alive(identity):
@@ -124,33 +139,50 @@ class LongTraceService:
     def state(self, *, live=False):
         sessions = []
         refreshed = {}
+        unreadable = 0
+        unreadable_files = []
         for path in self.root.glob('*.json'):
-            # The publisher alone may reuse an immutable, public projection.
-            # Control, export and recovery always read the full state afresh.
-            if live:
-                info = path.stat()
-                stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-                cached = self._display_cache.get(path)
-                if cached and cached[0] == stamp:
-                    refreshed[path] = cached
-                    sessions.append(cached[1])
-                    continue
-            state = _read_state(path)
-            capture_active = state['status'] in _ACTIVE
-            export_active = state['export']['status'] == 'running'
-            if (capture_active or export_active) and not _worker_alive(state):
-                if capture_active:
-                    state.update(status='failed', ended_at=state.get('updated_at') or state['started_at'],
-                                 reason=state.get('reason') or 'worker_exit', error='采集进程意外退出，原始文件已保留')
-                if export_active:
-                    state['export'].update(status='failed', error='转换进程意外退出，可继续转换')
-            public = {key: value for key, value in state.items() if not key.startswith('_')}
-            sessions.append(public)
-            if live and not (capture_active or export_active):
-                refreshed[path] = stamp, public
+            try:
+                # The publisher alone may reuse an immutable, public projection.
+                # Control, export and recovery always read the full state afresh.
+                if live:
+                    info = path.stat()
+                    stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+                    cached = self._display_cache.get(path)
+                    if cached and cached[0] == stamp:
+                        refreshed[path] = cached
+                        sessions.append(cached[1])
+                        continue
+                state = _read_state(path)
+                if (not isinstance(state, dict) or state.get('id') != path.stem
+                        or type(state.get('started_at')) not in (int, float) or not math.isfinite(state['started_at'])
+                        or state.get('status') not in (*_ACTIVE, 'stopped', 'failed')
+                        or not isinstance(state.get('export'), dict)
+                        or state['export'].get('status') not in ('idle', 'running', 'done', 'failed')
+                        or not isinstance(state.get('options'), dict) or not isinstance(state.get('samples'), list)
+                        or not isinstance(state.get('devices'), list)
+                        or not all(type(state.get(key)) is int for key in ('read_count', 'write_count'))):
+                    raise ValueError('无效的会话记录')
+                capture_active = state['status'] in _ACTIVE
+                export_active = state['export']['status'] == 'running'
+                if (capture_active or export_active) and not _worker_alive(state):
+                    if capture_active:
+                        state.update(status='failed', ended_at=state.get('updated_at') or state['started_at'],
+                                     reason=state.get('reason') or 'worker_exit', error='采集进程意外退出，原始文件已保留')
+                    if export_active:
+                        state['export'].update(status='failed', error='转换进程意外退出，可继续转换')
+                public = {key: value for key, value in state.items() if not key.startswith('_')}
+                sessions.append(public)
+                if live and not (capture_active or export_active):
+                    refreshed[path] = stamp, public
+            except (OSError, ValueError, KeyError, IndexError, TypeError, OverflowError, psutil.Error):
+                unreadable += 1
+                if len(unreadable_files) < 3:
+                    unreadable_files.append(path.name[:80])
         if live:
             self._display_cache = refreshed
-        return {'sessions': sorted(sessions, key=lambda item: item['started_at'], reverse=True)}
+        return {'sessions': sorted(sessions, key=lambda item: item['started_at'], reverse=True),
+                **({'unreadable_sessions': unreadable, 'unreadable_files': unreadable_files} if unreadable else {})}
 
     @staticmethod
     def output_directories(devices):
@@ -220,7 +252,10 @@ class LongTraceService:
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         with (self.root / 'start.lock').open('a') as lock:
             flock(lock, LOCK_EX)
-            if any(item['status'] in _ACTIVE for item in self.state()['sessions']):
+            history = self.state()
+            if history.get('unreadable_sessions'):
+                raise ValueError('有采集记录无法读取，无法确认是否已有采集在运行。请先核实并修复或移开异常记录，再开始采集。')
+            if any(item['status'] in _ACTIVE for item in history['sessions']):
                 raise ValueError('已有长期采集正在运行')
             identifier = uuid4().hex
             directory = destination / f'redesk-trace-{identifier}'
@@ -264,14 +299,16 @@ class LongTraceService:
         path = self._path(id)
         with (self.root / 'start.lock').open('a') as lock:
             flock(lock, LOCK_EX)
-            state = _read_state(path)
+            state, raw, info = self._export_source(id)
             export = state['export']
-            if state['status'] != 'stopped' or state['dropped'] not in (0, None):
-                raise ValueError('采集完整停止且无已知丢失后才能转换')
-            if not state['bytes_written']:
-                raise ValueError('没有可转换的原始文件')
             if export['status'] == 'done' or (export['status'] == 'running' and _worker_alive(state)):
                 return self.state()
+            # Old, unbound checkpoints cannot establish which file they came from.
+            # Keep them untouched; new checkpoints live in a private job directory.
+            state['_raw_revision'] = _revision(info)
+            if '_mqsim_work' not in state:
+                state['_mqsim_work'] = uuid4().hex
+                (raw.parent / ('.mqsim-' + state['_mqsim_work'])).mkdir(mode=0o700)
             export.update(status='running', error=None, total_bytes=state['bytes_written'])
             state.pop('_worker', None)
             state['_launched'] = time.time()
@@ -290,10 +327,7 @@ class LongTraceService:
             raise ValueError('采集会话 ID 不匹配')
         if state['status'] != 'stopped' or state.get('dropped'):
             raise ValueError('只支持已停止且没有报告事件丢失的采集')
-        raw = Path(state['directory']) / 'capture.blktrace'
-        info = raw.lstat()
-        if not stat.S_ISREG(info.st_mode) or not info.st_size or info.st_size != state['bytes_written']:
-            raise ValueError('原始采集为空或已变化，无法导出')
+        raw, info = _checked_raw(state)
         return state, raw, info
 
     def txt_source(self, id):
@@ -477,6 +511,7 @@ def _capture(path, state):
                 result = child.wait()
             output.flush()
             os.fsync(output.fileno())
+            state['_raw_revision'] = _revision(os.fstat(output.fileno()))
             errors.seek(max(0, errors.seek(0, os.SEEK_END) - 65536))
             log = errors.read().decode('utf-8', 'replace')
             feature_snapshot = preview(finished=True)
@@ -495,6 +530,13 @@ def _capture(path, state):
 
 
 def _export(path, state):
+    raw, _ = _checked_raw(state)
+    token = state.get('_mqsim_work', '')
+    if not isinstance(token, str) or not re.fullmatch(r'[0-9a-f]{32}', token) or '_raw_revision' not in state:
+        raise ValueError('旧转换任务需重新发起以核实原始采集')
+    work = raw.parent / ('.mqsim-' + token)
+    if not stat.S_ISDIR(work.lstat().st_mode):
+        raise ValueError('转换工作目录已变化')
     previous = 0.0
 
     def progress(offset, rows):
@@ -505,21 +547,54 @@ def _export(path, state):
             _write_state(path, state)
             previous = now
 
-    directory = Path(state['directory'])
     command = native_trace.command('export')
-    if command and not (directory / 'export.sqlite').exists():
+    if command and not (work / 'export.sqlite').exists():
         result = native_trace.run(command, progress=progress, header=dict(
-            directory=str(directory), devices=list(state['_device_numbers'].items()), pid=state.get('pid'),
+            directory=str(work), raw=str(raw), devices=list(state['_device_numbers'].items()), pid=state.get('pid'),
             cutoff=state.get('_cutoff', 0)))
         rows, paths = result['rows'], result['paths']
     else:
-        rows, paths = export_mqsim(directory, state['_device_numbers'], progress,
-                                  state.get('pid'), state.get('_cutoff', 0))
-    total = (directory / 'capture.blktrace').stat().st_size
-    state['export'].update(status='done', processed_bytes=total, total_bytes=total, rows=rows,
-                           path=paths[0], paths=paths, error=None)
-    _write_state(path, state)
-    (directory / 'export.sqlite').unlink(missing_ok=True)
+        rows, paths = export_mqsim(work, state['_device_numbers'], progress,
+                                  state.get('pid'), state.get('_cutoff', 0), raw=raw)
+    _checked_raw(state)
+    outputs = [Path(name) for name in paths]
+    allowed = {work / (Path(node).name + '.trace') for node in state['_device_numbers']}
+    if not outputs or any(item not in allowed or not stat.S_ISREG(item.lstat().st_mode) for item in outputs):
+        raise ValueError('无效的 MQSim 转换结果')
+    final, linked = [], []
+    try:
+        for item in outputs:
+            target = raw.parent / item.name
+            try:
+                os.link(item, target)
+                linked.append((item, target))
+            except FileExistsError:
+                if not os.path.samestat(item.lstat(), target.lstat()):
+                    raise ValueError('已有同名轨迹文件，未覆盖；请先移开该文件') from None
+            except OSError as error:
+                if error.errno not in (errno.EOPNOTSUPP, errno.EPERM, errno.ENOSYS):
+                    raise
+                # A filesystem without hard links can still return the verified
+                # staged file. The UI opens the actual returned directory.
+                target = item
+            final.append(str(target))
+        _checked_raw(state)
+        state['export'].update(status='done', processed_bytes=state['bytes_written'], rows=rows,
+                               path=final[0], paths=final, error=None)
+        _write_state(path, state)
+    except (OSError, ValueError):
+        for item, target in linked:
+            with suppress(OSError):
+                if os.path.samestat(item.lstat(), target.lstat()):
+                    target.unlink()
+        raise
+    # Cleanup is not part of publication: it must not invalidate verified output.
+    with suppress(OSError):
+        (work / 'export.sqlite').unlink(missing_ok=True)
+        for item, target in zip(outputs, final):
+            if str(item) != target:
+                item.unlink(missing_ok=True)
+        work.rmdir()  # Will not remove a non-empty directory.
 
 
 def run_worker(mode, state_path):

@@ -469,10 +469,15 @@ def main():
         raw = directory / 'capture.blktrace'
         raw.write_bytes(first + second + third)
         state_path = directory / 'state.json'
-        state = {'directory': tmp, '_device_numbers': {'/dev/sda': 8 << 20, '/dev/sdb': 8 << 20 | 16},
+        job = 'c' * 32
+        work = directory / ('.mqsim-' + job)
+        work.mkdir()
+        from src.platforms.linux.long_trace import _revision
+        state = {'directory': tmp, 'bytes_written': raw.stat().st_size, '_raw_revision': _revision(raw.stat()),
+                 '_mqsim_work': job, '_device_numbers': {'/dev/sda': 8 << 20, '/dev/sdb': 8 << 20 | 16},
                  'export': {'status': 'running', 'processed_bytes': 0, 'rows': 0}}
         _write_state(state_path, state)
-        with sqlite3.connect(directory / 'export.sqlite') as database:
+        with sqlite3.connect(work / 'export.sqlite') as database:
             with raw.open('rb') as source:
                 _ingest_export(database, source, len(first), lambda *_: None)
         _export(state_path, state)
@@ -493,6 +498,7 @@ def main():
         _write_state(service.root / (identifier + '.json'), {
             'id': identifier, 'started_at': time.time(), 'directory': str(trace_dir),
             'status': 'stopped', 'dropped': 0, 'bytes_written': len(first + second + third),
+            'options': {}, 'devices': ['/dev/sda','/dev/sdb'], 'samples': [], 'read_count': 2, 'write_count': 1,
             'export': {'status': 'idle', 'processed_bytes': 0, 'rows': 0},
             '_device_numbers': {'/dev/sda': 8 << 20, '/dev/sdb': 8 << 20 | 16},
         })

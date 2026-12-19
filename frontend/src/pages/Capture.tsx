@@ -37,7 +37,7 @@ type Target = Pick<ProcessRow, 'key'|'name'>
 type Metric = 'bytes'|'count'
 
 function captureSelection({memory,long_trace}:DesktopState) {
-  return {selected:memory.selected && {key:memory.selected.key,name:memory.selected.name},sessions:long_trace.sessions}
+  return {selected:memory.selected && {key:memory.selected.key,name:memory.selected.name},sessions:long_trace.sessions, unreadable:long_trace.unreadable_sessions ?? 0,unreadableFiles:long_trace.unreadable_files}
 }
 
 const ThroughputChart = memo(function ThroughputChart({samples, metric, active}: {
@@ -293,13 +293,13 @@ function CaptureExports({session}: {session?:Session}) {
       {conversion.status==='running' && <><progress aria-label="MQSim 转换进度" max={100} value={progress}/>{progress}%</>}
       {conversion.status==='done' && <span>{conversion.rows.toLocaleString()} 条</span>}
     </div>}
-    {conversion?.paths.map(path=><div className="row" key={path}><PathCopy path={path}/></div>)}
+    {(Array.isArray(conversion?.paths) ? conversion.paths : conversion?.path ? [conversion.path] : []).map(path=><div className="row" key={path}><PathCopy path={path}/></div>)}
     <ErrorNotice error={txt.error || error || conversion?.error}/>
   </section>
 }
 
 export function CapturePage() {
-  const {boot,state:{selected,sessions}} = useDesktopSelection(captureSelection)
+  const {boot,state:{selected,sessions,unreadable,unreadableFiles}} = useDesktopSelection(captureSelection)
   const [sessionId,setSessionId] = useState('')
   const [metric,setMetric] = useState<Metric>('bytes')
   const active = sessions.find(item=>item.status==='starting' || item.status==='running' || item.status==='stopping')
@@ -317,6 +317,7 @@ export function CapturePage() {
       </StatusBadge></span>
       <InfoTip label="采集说明">需要 blktrace 和已有授权。按进程统计时只归集可核验的主线程请求，不包括内核代写。建议保存到另一块磁盘；可用空间降到预留阈值时自动停止。</InfoTip>
     </header>
+    {unreadable>0 && <p role="status" className="warning">有 {unreadable} 条采集记录无法读取，已跳过；原文件未被删除。请先核对配置目录 long-traces 下的记录，再开始新采集。{unreadableFiles?.join("、")}</p>}
     <CaptureConfig selected={selected} minimumMiB={boot.long_trace_min_free_mib} active={active}
       viewingHistory={!!active && active!==session} onStart={setSessionId}/>
     {session && <>
