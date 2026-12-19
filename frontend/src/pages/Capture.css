@@ -131,3 +131,21 @@
   .capture-metrics .rd-metric-card { padding:.5rem; }
   .capture-directory input { flex-basis:8rem; }
 }
+
+/* Match the memory dashboard grouping without changing read/write colours. */
+.capture-page { gap:12px; }
+.capture-metrics {
+  gap:0;overflow:hidden;border:1px solid color-mix(in srgb,var(--line) 68%,var(--panel));
+  border-radius:12px;background:var(--panel);
+}
+.capture-metrics>.rd-metric-card { border:0;border-radius:0;padding:10px 16px; }
+.capture-metrics>.rd-metric-card:not(:first-child) { border-inline-start:1px solid color-mix(in srgb,var(--line) 55%,var(--panel)); }
+.capture-switch { gap:4px;padding:3px;border-radius:9px; }
+.capture-switch button { border-radius:7px;padding:4px 8px; }
+.capture-switch button[aria-pressed=true] { border-color:color-mix(in srgb,var(--line) 46%,var(--panel)); }
+.capture-switch button:focus-visible { outline-offset:-1px; }
+@media(max-width:880px) {
+  .capture-metrics>.rd-metric-card:nth-child(odd) { border-inline-start:0; }
+  .capture-metrics>.rd-metric-card:nth-child(n+3) { border-block-start:1px solid color-mix(in srgb,var(--line) 55%,var(--panel)); }
+}
+@media(max-width:600px) { .capture-metrics>.rd-metric-card { padding:8px 12px; } }

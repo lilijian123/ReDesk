@@ -125,3 +125,23 @@ pre { white-space:pre-wrap;overflow-wrap:anywhere; }
   .shell { --sidebar-width:176px; }
   .status-items { padding-inline-end:.6rem; }
 }
+
+/* Keep the original palette. Group controls and rows rather than tinting every panel. */
+.sidebar { background:var(--nav); }
+.sidebar nav { gap:16px;padding-inline:10px; }
+.nav-group { gap:0; }
+.nav-group-label { letter-spacing:0;padding:0 10px 6px; }
+.sidebar a {
+  position:relative;border-radius:0;
+  background:color-mix(in srgb,var(--panel) 62%,var(--nav));
+}
+.sidebar a:nth-child(2) { border-start-start-radius:10px;border-start-end-radius:10px; }
+.sidebar a:last-child { border-end-start-radius:10px;border-end-end-radius:10px; }
+.sidebar a:not(:last-child)::after {
+  content:"";position:absolute;inset-inline:34px 9px;bottom:0;height:1px;
+  background:color-mix(in srgb,var(--line) 48%,transparent);pointer-events:none;
+}
+.sidebar a[aria-current=page] { box-shadow:none;background:var(--active); }
+.sidebar a:focus-visible { z-index:1;outline-offset:-2px; }
+.shell[data-collapsed=true] .sidebar a:not(:last-child)::after { inset-inline:9px; }
+.panel { border-radius:12px;border-color:color-mix(in srgb,var(--line) 73%,var(--panel)); }
