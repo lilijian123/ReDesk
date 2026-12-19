@@ -114,10 +114,10 @@ export type PressureSample = {
   zram: {devices:number; capacity_bytes:number; logical_bytes:number; memory_bytes:number} | null;
 }
 export type PressureGuardConfig = {
-  enabled:boolean; threshold:number; low_priority:string[]; allowlist:string[];
+  enabled:boolean; mode?:'shadow'|'live'; threshold:number; low_priority:string[]; allowlist:string[];
 }
 export type PressureProtection = {
-  key:Key; name:string; kind:'temporary'|'managed'; high_bytes:number; timestamp:number;
+  key:Key; name:string; kind:'temporary'|'managed'; high_bytes:number; timestamp:number; mode?:'shadow'|'live';
 }
 export type GuardPsi = {some:{avg10:number; total_us:number}; full:{avg10:number; total_us:number}}
 type GuardCounters = {high:number; max:number; oom:number}
@@ -145,7 +145,9 @@ export type GuardDiagnostics = {
 }
 export type PressureGuardState = {
   config:PressureGuardConfig; active:PressureProtection|null; paused:boolean; message:string;
-  events:(PressureProtection & {action:'apply'|'restore'; reason:string})[];
+  shadow_active?:PressureProtection|null;
+  samples?:[number, number|null][];
+  events:(PressureProtection & {action:'apply'|'restore'; reason:string; threshold?:number; trigger_some?:number; duration_seconds?:number})[];
   diagnostics?:GuardDiagnostics;
 }
 export type DemoState = {running:boolean; path:string; log_bytes:number|null}

@@ -8,6 +8,7 @@ import { PathCopy } from '../components/PathCopy'
 import { StatusBadge } from '../components/StatusBadge'
 import { Confirm, ErrorNotice, useOperation } from '../components/ui'
 import type { GuardDiagnostics, GuardEffect, GuardPhase, GuardPsi, Key, PressureGuardState, StallMetrics } from '../lib/contracts'
+import { GuardTimeline } from './GuardTimeline'
 import { formatBytes } from '../lib/format'
 import { desktop } from '../lib/tauri'
 
@@ -128,7 +129,8 @@ export function PressureDiagnostics({guard,reason,selectedKey,selectedName,onClo
   const [replace,setReplace] = useState<GuardPhase|null>(null)
   const data = guard?.diagnostics
   if (!guard || !data) return <DetailDialog title="护栏效果诊断" onClose={onClose}>
-    <EmptyState title="诊断不可用">诊断需要 Linux 原生监测服务。</EmptyState>
+    {guard && <GuardTimeline guard={guard}/>}
+    <EmptyState title="实控对比不可用">开关对比需要 Linux 原生监测服务。</EmptyState>
   </DetailDialog>
   const {experiment,active,history} = data
   const {config,paused} = guard
@@ -143,6 +145,7 @@ export function PressureDiagnostics({guard,reason,selectedKey,selectedName,onClo
   const locked = busy || !!recording
   return <DetailDialog title="护栏效果诊断" onClose={onClose} busy={busy}>
     <div className="memory-diagnostics">
+      <GuardTimeline guard={guard}/>
       <ol className="memory-steps" aria-label="实验步骤">
         {['关闭护栏 · 对照','开启护栏 · 实验','对比结果'].map((label,index)=>
           <li key={label} aria-current={index===stage?'step':undefined} data-complete={index<stage}>
@@ -154,11 +157,11 @@ export function PressureDiagnostics({guard,reason,selectedKey,selectedName,onClo
         <InfoTip label="实验说明">实验组沿用对照组的前台进程与 cgroup，并统计组内所有任务的停顿。整机数据包含后台任务。记录和结果只保留至退出应用。</InfoTip>
       </div>
       <div className="memory-inline">
-        <StatusBadge tone={config.enabled?'info':'neutral'}>{config.enabled?'护栏已开启':'护栏已关闭'}</StatusBadge>
+        <StatusBadge tone={config.enabled?'info':'neutral'}>{config.enabled?(config.mode==='shadow'?'演练已开启':'护栏已开启'):'护栏已关闭'}</StatusBadge>
         <button type="button" disabled={locked} onClick={()=>void run(async()=>{
           await desktop('pressure_guard_save',{...config,enabled:!config.enabled})
         })}>{config.enabled?'关闭护栏':'开启护栏'}</button>
-        <span className="muted">{config.enabled?'关闭将恢复接管组的软限额。':'开启后可能降低名单内进程的速度。'}</span>
+        <span className="muted">{config.mode==='shadow'?'演练只记录拟议动作，不参与实控效果对比。':config.enabled?'关闭将恢复接管组的软限额。':'开启后可能降低名单内进程的速度。'}</span>
       </div>
       {reason && <p className="memory-caution">{reason}</p>}
       {paused && <p className="memory-caution">护栏已暂停。压力回落后才能记录实验组。</p>}
@@ -174,7 +177,7 @@ export function PressureDiagnostics({guard,reason,selectedKey,selectedName,onClo
           disabled={locked||config.enabled||(trackForeground&&!selectedKey)}
           onClick={()=>baseline?setReplace('baseline'):start('baseline')}>记录对照（护栏关闭）</button>
         <button type="button" className={config.enabled && baseline?'primary':''}
-          disabled={locked||!config.enabled||!baseline||paused||!!reason}
+          disabled={locked||config.mode==='shadow'||!config.enabled||!baseline||paused||!!reason}
           onClick={()=>enabled?setReplace('enabled'):start('enabled')}>记录实验（护栏开启）</button>
         {recording && <button type="button" disabled={busy}
           onClick={()=>void run(async()=>{await desktop('pressure_experiment_cancel')})}>取消记录</button>}
@@ -186,7 +189,7 @@ export function PressureDiagnostics({guard,reason,selectedKey,selectedName,onClo
         <ErrorNotice error={error}/>
       </Confirm>}
       <Comparison experiment={experiment}/>
-      <AdvancedOptions title={'事件时间线 · '+(history.length+(active?1:0))} defaultOpen={!!active}>
+      <AdvancedOptions title={'实控组内核指标 · '+(history.length+(active?1:0))} defaultOpen={!!active}>
         {!history.length && !active && <EmptyState title="本次运行暂无护栏触发记录"/>}
         {active && <Timeline key={active.id} item={active}/>}
         {[...history].reverse().map(item=><Timeline key={item.id} item={item}/>)}

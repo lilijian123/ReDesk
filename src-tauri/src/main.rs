@@ -255,6 +255,32 @@ async fn export_fio(
     save_export(&app, contents, "fio 配置", "fio", "workload.fio").await
 }
 
+#[tauri::command]
+async fn export_fio_comparison(
+    app: tauri::AppHandle,
+    contents: String,
+) -> Result<Option<PathBuf>, String> {
+    if contents.len() > 512 * 1024 {
+        return Err("对比卡超过 512 KiB".into());
+    }
+    let card: Value = serde_json::from_str(&contents).map_err(|_| "对比卡并非有效 JSON")?;
+    if card["schema"] != "redesk.fio-comparison.v1"
+        || !card["a"].is_object()
+        || !card["b"].is_object()
+    {
+        return Err("无法识别 fio 对比卡".into());
+    }
+    // Destination comes exclusively from the native save dialog, never from an imported report.
+    save_export(
+        &app,
+        &contents,
+        "fio 实验对比",
+        "json",
+        "fio-comparison.json",
+    )
+    .await
+}
+
 fn main() {
     #[cfg(target_os = "linux")]
     if unsafe { libc::geteuid() } == 0 {
@@ -296,7 +322,8 @@ fn main() {
             desktop_call,
             export_trace,
             export_txt,
-            export_fio
+            export_fio,
+            export_fio_comparison
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {

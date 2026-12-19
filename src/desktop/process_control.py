@@ -159,15 +159,28 @@ class ProcessControl:
             elif self._pressure_guard is not None:
                 self._pressure_guard.update(rows, sample)
 
-    def configure_pressure(self, config):
+    def configure_pressure(self, config, persist=None):
+        # Keep sampling outside the runtime+disk transition. A restore failure
+        # must leave the old live policy visible and must not persist shadow.
         with self._lock:
-            if self._native:
-                self._native_pressure = self._backend.configure_pressure(config, self._protected_pids)
-                self._native_error = ''
-                return
-            if self._pressure_guard is None:
+            if not self._native and self._pressure_guard is None:
                 raise ValueError('压力护栏仅支持 Linux')
-            self._pressure_guard.configure(config)
+            previous = (self._native_pressure if self._native else self._pressure_guard.state())['config']
+
+            def activate(value):
+                if self._native:
+                    self._native_pressure = self._backend.configure_pressure(value, self._protected_pids)
+                    self._native_error = ''
+                else:
+                    self._pressure_guard.configure(value)
+
+            activate(config)
+            if persist:
+                try:
+                    persist()
+                except (ValueError, OSError):
+                    activate(previous)
+                    raise
 
     def pressure_diagnostics(self):
         with self._lock:

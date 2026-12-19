@@ -136,6 +136,8 @@ class Controller:
         if target.name() != name:
             return False
         record = self.groups.get(key)
+        if lease and lease.get('shadow') and self._membership(key[0]) != lease['source']:
+            return False
         group = lease['group'] if lease else record['path'] if record else None
         members = [key[0]]
         if group is not None:
@@ -159,7 +161,13 @@ class Controller:
                     return False
         return True
 
+    def pressure_preview(self, key, rss):
+        return self._pressure_candidate(key, rss, shadow=True)
+
     def pressure_apply(self, key, rss):
+        return self._pressure_candidate(key, rss, shadow=False)
+
+    def _pressure_candidate(self, key, rss, *, shadow):
         capabilities = self.capabilities()
         if not capabilities['memory']:
             raise ValueError(capabilities['reason'])
@@ -187,6 +195,8 @@ class Controller:
                     return None
                 if poller.poll(0) or self._membership(key[0]) != source:
                     raise ValueError('目标进程已退出或离开原组')
+                if shadow:
+                    return dict(kind='managed', group=source, source=source, high_bytes=high, shadow=True)
                 self._write_high(source, high)
                 return dict(kind='managed', group=source, previous=previous, high_bytes=high)
 
@@ -202,6 +212,10 @@ class Controller:
                 if any((source / file).exists() and (source / file).read_text().strip() != value
                        for file, value in defaults.items()):
                     raise ValueError('目标原组已有独立资源策略，不自动迁移')
+            if shadow:
+                if poller.poll(0) or self._membership(key[0]) != source:
+                    raise ValueError('目标进程已退出或离开原组')
+                return dict(kind='temporary', group=None, source=source, high_bytes=high, shadow=True)
             identity = source.stat()
             parent = source if source == self.root else source.parent
             group = parent / ('redesk-guard-' + str(key[0]) + '-' + uuid.uuid4().hex[:8])
@@ -222,8 +236,11 @@ class Controller:
 
     def pressure_restore(self, lease):
         group = lease['group']
-        if not group.exists():
+        try:
+            group.stat()
+        except FileNotFoundError:
             return ''
+        # Other lookup failures must keep the live lease visible for retry.
         if lease['kind'] == 'managed':
             if (group / 'memory.high').read_text().strip() == str(lease['high_bytes']):
                 self._write_high(group, lease['previous'])

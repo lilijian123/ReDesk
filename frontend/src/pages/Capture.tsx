@@ -9,6 +9,7 @@ import { InfoTip } from '../components/InfoTip'
 import { MetricCard } from '../components/MetricCard'
 import { PathCopy } from '../components/PathCopy'
 import { StatusBadge } from '../components/StatusBadge'
+import { FioComparison } from '../components/FioComparison'
 import { FioExport } from './FioExport'
 import { CopyCommand } from '../components/CopyCommand'
 import { TraceFeaturesCard } from '../components/TraceFeaturesCard'
@@ -358,5 +359,6 @@ export function CapturePage() {
       <CaptureExports key={session?.id} session={session}/>
       {session && <SessionDetails key={'details:'+session.id} session={session}/>}
     </section>
+    <FioComparison/>
   </div>
 }

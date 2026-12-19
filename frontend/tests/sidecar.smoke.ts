@@ -94,10 +94,20 @@ try {
   assert.equal(await desktop('process_limit_rule_delete',{id:rule.id}),null)
   assert.deepEqual(await desktop('process_limit_rules'),[])
 
-  const guard = {enabled:false,threshold:9,low_priority:['worker'],allowlist:['systemd']}
-  assert.deepEqual(await desktop('pressure_guard_save',guard),guard)
+  const firstGuard = (await desktop('state')).control.pressure_guard
+  assert.equal(firstGuard?.config.enabled,false)
+  assert.equal(firstGuard?.config.mode,'shadow')
+  const legacyGuard = {enabled:false,threshold:9,low_priority:['worker'],allowlist:['systemd']}
+  const guard = {...legacyGuard,mode:'shadow' as const}
+  assert.deepEqual(await desktop('pressure_guard_save',legacyGuard),guard)
   assert.deepEqual((await desktop('state')).control.pressure_guard?.config,guard)
+  const observing = {...guard,enabled:true}
+  assert.deepEqual(await desktop('pressure_guard_save',observing),observing)
+  const observed = (await desktop('state')).control.pressure_guard
+  assert.deepEqual(observed?.config,observing)
+  assert.equal(observed?.active,null,'shadow never reports a live group limit')
   assert.equal(await desktop('pressure_guard_restore'),null)
+  await desktop('pressure_guard_save',guard)
   assert.equal(await desktop('deps_residues'),null)
   assert.deepEqual(await desktop('directory_growth'),{events:[],error:''})
   assert.match((await call('directory_growth_preview',{event_id:'unknown',path})).error,/已失效/)

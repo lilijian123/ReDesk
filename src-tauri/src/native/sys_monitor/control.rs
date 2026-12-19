@@ -50,6 +50,164 @@ mod tests {
     }
 
     #[test]
+    fn timeline_preserves_sampler_timestamp_and_gaps() {
+        let mut state = ControlMonitor::default();
+        for n in 0..121 {
+            let t = 1000. + f64::from(n);
+            handle(
+                "update_pressure",
+                json!({"rows":[],"memory_some":if n==120 {None} else {Some(2.)},"sampled_at":t}),
+                &mut state,
+            )
+            .unwrap();
+        }
+        let result = state.pressure.state();
+        assert_eq!(result["samples"].as_array().unwrap().len(), 120);
+        assert_eq!(result["samples"][0], json!([1001., 2.]));
+        assert_eq!(result["samples"][119], json!([1120., null]));
+    }
+
+    #[test]
+    fn shadow_candidate_respects_source_policy_and_never_creates_or_changes_groups() {
+        let path = std::env::temp_dir().join(format!("redesk-candidate-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        let group = path.join("background");
+        fs::create_dir(&group).unwrap();
+        let pid = std::process::id() as i32;
+        let row = Row {
+            key: Key(pid, 1.),
+            name: process_name(pid).unwrap(),
+            rss: Some(100 << 20),
+        };
+        let mut state = ControlMonitor::default();
+        state.pressure.config.mode = GuardMode::Shadow;
+        state.protected.remove(&pid);
+        let candidate = |state: &mut ControlMonitor| {
+            state.pressure_candidate(&row, path.clone(), group.clone(), |_| Ok(()))
+        };
+        fs::write(group.join("memory.high"), "max").unwrap();
+        let (lease, baseline) = candidate(&mut state).unwrap().unwrap();
+        assert!(baseline.is_none());
+        assert_eq!(lease.event()["kind"], "temporary");
+        assert_eq!(lease.high_bytes, 80 << 20);
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
+        fs::write(group.join("memory.high"), "123456").unwrap();
+        assert!(candidate(&mut state).is_err()); // independent source policy
+        state.groups.insert(
+            row.key,
+            Group {
+                path: group.clone(),
+                device: None,
+                monitored_device: None,
+                active: true,
+                retired: false,
+                rule: None,
+            },
+        );
+        fs::write(group.join("cgroup.procs"), pid.to_string()).unwrap();
+        fs::write(group.join("cgroup.subtree_control"), "").unwrap();
+        fs::write(group.join("memory.current"), (200_u64 << 20).to_string()).unwrap();
+        assert!(candidate(&mut state).unwrap().is_none()); // stricter existing high
+        fs::write(group.join("memory.high"), "max").unwrap();
+        let (lease, _) = candidate(&mut state).unwrap().unwrap();
+        assert_eq!(lease.event()["kind"], "managed");
+        assert_eq!(lease.high_bytes, 160 << 20);
+        assert_eq!(
+            fs::read_to_string(group.join("memory.high")).unwrap(),
+            "max"
+        );
+        assert_eq!(
+            fs::read_to_string(group.join("cgroup.procs")).unwrap(),
+            pid.to_string()
+        );
+        state
+            .pressure
+            .config
+            .allowlist
+            .push(row.name.to_lowercase());
+        assert!(candidate(&mut state).unwrap().is_none());
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn shadow_lease_has_no_kernel_effect_and_is_not_live() {
+        let mut state = ControlMonitor::default();
+        state
+            .configure_pressure(GuardConfig {
+                enabled: true,
+                mode: GuardMode::Shadow,
+                ..Default::default()
+            })
+            .unwrap();
+        let path = std::env::temp_dir().join(format!("redesk-shadow-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("memory.high"), "original").unwrap();
+        let shadow = Lease {
+            key: Key(7, 1.),
+            name: "compile".into(),
+            group: path.clone(),
+            high_bytes: 32 << 20,
+            timestamp: timestamp() - 3.,
+            source: LeaseSource::Shadow { managed: false },
+        };
+        state.record_pressure(shadow, None, 12.);
+        let v = state.pressure.state();
+        assert!(v["active"].is_null());
+        assert_eq!(v["shadow_active"]["mode"], "shadow");
+        assert_eq!(v["events"][0]["threshold"], 10.);
+        assert!(v["diagnostics"]["active"].is_null());
+        assert!(state.start_experiment(Phase::Enabled, None).is_err());
+        state.restore_pressure("演练结束", false).unwrap();
+        let v = state.pressure.state();
+        assert_eq!(v["events"][0]["mode"], "shadow");
+        assert_eq!(v["events"][0]["action"], "restore");
+        assert!(v["events"][0]["duration_seconds"].as_f64().unwrap() >= 3.);
+        assert_eq!(
+            fs::read_to_string(path.join("memory.high")).unwrap(),
+            "original"
+        );
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn switching_to_shadow_rejects_unrestored_live_limit() {
+        let path = std::env::temp_dir().join(format!("redesk-switch-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        let mut state = ControlMonitor::default();
+        state.pressure.config.enabled = true;
+        state.pressure.config.mode = GuardMode::Live;
+        state.pressure.lease = Some(Lease {
+            key: Key(9, 1.),
+            name: "index".into(),
+            group: path.clone(),
+            high_bytes: 22222,
+            timestamp: timestamp(),
+            source: LeaseSource::Managed {
+                previous: "max".into(),
+            },
+        });
+        let config = || GuardConfig {
+            enabled: true,
+            mode: GuardMode::Shadow,
+            ..Default::default()
+        };
+        assert!(state.configure_pressure(config()).is_err());
+        assert_eq!(state.pressure.config.mode, GuardMode::Live);
+        assert!(state.pressure.lease.is_some());
+        fs::write(path.join("not-a-directory"), "").unwrap();
+        state.pressure.lease.as_mut().unwrap().group = path.join("not-a-directory/child");
+        assert!(state.configure_pressure(config()).is_err()); // ENOTDIR is not ENOENT
+        state.pressure.lease.as_mut().unwrap().group = path.clone();
+        fs::write(path.join("memory.high"), "22222").unwrap();
+        state.configure_pressure(config()).unwrap();
+        assert_eq!(fs::read_to_string(path.join("memory.high")).unwrap(), "max");
+        assert!(state.pressure.lease.is_none());
+        assert_eq!(state.pressure.state()["events"][0]["mode"], "live");
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn pressure_high_has_floor_and_page_alignment() {
         assert_eq!(pressure_high(64 * 1024 * 1024, 4096) % 4096, 0);
         assert_eq!(pressure_high(16 * 1024 * 1024, 4096), 32 * 1024 * 1024);
@@ -914,8 +1072,18 @@ const SOURCE_DEFAULTS: &[(&str, &str)] = &[
     ("pids.max", "max"),
 ];
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum GuardMode {
+    #[default]
+    Live,
+    Shadow,
+}
+
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 struct GuardConfig {
+    #[serde(default)] // Older clients sent live policies without a mode.
+    mode: GuardMode,
     enabled: bool,
     threshold: f64,
     low_priority: Vec<String>,
@@ -925,6 +1093,7 @@ struct GuardConfig {
 impl Default for GuardConfig {
     fn default() -> Self {
         Self {
+            mode: GuardMode::Shadow,
             enabled: false,
             threshold: 10.0,
             low_priority: Vec::new(),
@@ -934,6 +1103,9 @@ impl Default for GuardConfig {
 }
 
 enum LeaseSource {
+    Shadow {
+        managed: bool,
+    },
     Managed {
         previous: String,
     },
@@ -954,8 +1126,15 @@ struct Lease {
 }
 
 impl Lease {
+    fn shadow(&self) -> bool {
+        matches!(self.source, LeaseSource::Shadow { .. })
+    }
+    fn validation_group(&self) -> Option<&Path> {
+        (!matches!(self.source, LeaseSource::Shadow { managed: false })).then_some(&self.group)
+    }
     fn event(&self) -> Value {
-        json!({"key": self.key, "name": self.name, "kind": match self.source {
+        json!({"key": self.key, "name": self.name, "mode": if self.shadow() {"shadow"} else {"live"}, "kind": match self.source {
+            LeaseSource::Shadow { managed } => if managed {"managed"} else {"temporary"},
             LeaseSource::Managed { .. } => "managed",
             LeaseSource::Temporary { .. } => "temporary",
         }, "high_bytes": self.high_bytes, "timestamp": self.timestamp})
@@ -963,17 +1142,22 @@ impl Lease {
 
     fn restore_destination(&self) -> &Path {
         match &self.source {
-            LeaseSource::Managed { .. } => &self.group,
+            LeaseSource::Shadow { .. } | LeaseSource::Managed { .. } => &self.group,
             LeaseSource::Temporary { path, .. } => path,
         }
     }
 
     fn restore(&self) -> Result<&'static str, String> {
         let restore = || -> io::Result<&'static str> {
-            if !self.group.exists() {
-                return Ok("");
+            // Path::exists also returns false on lookup errors. Only ENOENT
+            // establishes that the old group is gone; otherwise keep the lease.
+            match fs::metadata(&self.group) {
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(""),
+                Err(error) => return Err(error),
             }
             match &self.source {
+                LeaseSource::Shadow { .. } => return Ok(""),
                 LeaseSource::Managed { previous } => {
                     if read(&self.group, "memory.high")? == self.high_bytes.to_string() {
                         write(&self.group, "memory.high", previous)?;
@@ -1031,6 +1215,7 @@ struct PressureGuard {
     events: VecDeque<Value>,
     message: String,
     diagnostics: Diagnostics,
+    samples: VecDeque<(f64, Option<f64>)>,
 }
 
 impl PressureGuard {
@@ -1042,7 +1227,8 @@ impl PressureGuard {
     }
 
     fn state(&self) -> Value {
-        json!({"config": self.config, "active": self.lease.as_ref().map(Lease::event),
+        json!({"config": self.config, "active": self.lease.as_ref().filter(|l|!l.shadow()).map(Lease::event),
+            "shadow_active":self.lease.as_ref().filter(|l|l.shadow()).map(Lease::event), "samples":self.samples,
             "paused": self.paused, "events": self.events, "message": self.message,
             "diagnostics": self.diagnostics.state()})
     }
@@ -1140,10 +1326,27 @@ impl ControlMonitor {
     fn pressure_apply(
         &mut self,
         row: &Row,
-    ) -> Result<Option<(Lease, GroupSample, String)>, String> {
+    ) -> Result<Option<(Lease, Option<(GroupSample, String)>)>, String> {
         let fd = row.key.verify(self.epoch)?;
         let root = self.root()?;
         let source = membership(row.key.0).map_err(|error| error.to_string())?;
+        self.pressure_candidate(row, root, source, |source| {
+            ensure_alive(&fd)?;
+            if membership(row.key.0).map_err(|error| error.to_string())? != source {
+                return Err("目标进程已离开原组".into());
+            }
+            Ok(())
+        })
+    }
+
+    fn pressure_candidate(
+        &mut self,
+        row: &Row,
+        root: PathBuf,
+        source: PathBuf,
+        recheck: impl Fn(&Path) -> Result<(), String>,
+    ) -> Result<Option<(Lease, Option<(GroupSample, String)>)>, String> {
+        let still_in_group = || recheck(&source);
         if !source.starts_with(&root) {
             return Err("目标不在 ReDesk 的 cgroup 委派子树内".into());
         }
@@ -1174,12 +1377,20 @@ impl ControlMonitor {
         if high_bytes >= usage {
             return Ok(None);
         }
-        let still_in_group = || {
-            ensure_alive(&fd)?;
-            if membership(row.key.0).map_err(|error| error.to_string())? != source {
-                return Err("目标进程已离开原组".into());
-            }
-            Ok::<(), String>(())
+        // All candidate, identity, source-policy and lower-limit checks are shared.
+        // A shadow decision returns BEFORE any mkdir, controller write, or migration.
+        let shadow = |managed: bool| {
+            (
+                Lease {
+                    key: row.key,
+                    name: row.name.clone(),
+                    group: source.clone(),
+                    high_bytes,
+                    timestamp: timestamp(),
+                    source: LeaseSource::Shadow { managed },
+                },
+                None,
+            )
         };
         let (group, lease_source, baseline, before_high) = if record.is_some() {
             let previous = read(&source, "memory.high").map_err(|error| error.to_string())?;
@@ -1190,6 +1401,9 @@ impl ControlMonitor {
                 return Ok(None);
             }
             still_in_group()?;
+            if self.pressure.config.mode == GuardMode::Shadow {
+                return Ok(Some(shadow(true)));
+            }
             let baseline = GroupSample::read(&source);
             write(&source, "memory.high", &high_bytes.to_string())
                 .map_err(|error| error.to_string())?;
@@ -1213,6 +1427,10 @@ impl ControlMonitor {
                         return Err("目标原组已有独立资源策略，不自动迁移".into());
                     }
                 }
+            }
+            if self.pressure.config.mode == GuardMode::Shadow {
+                still_in_group()?;
+                return Ok(Some(shadow(false)));
             }
             let identity = source.metadata().map_err(|error| error.to_string())?;
             let parent = if source == root {
@@ -1265,7 +1483,7 @@ impl ControlMonitor {
             timestamp: timestamp(),
             source: lease_source,
         };
-        Ok(Some((lease, baseline, before_high)))
+        Ok(Some((lease, Some((baseline, before_high)))))
     }
 
     fn configure_pressure(&mut self, config: GuardConfig) -> Result<(), String> {
@@ -1279,20 +1497,26 @@ impl ControlMonitor {
             return Err("无效的内存压力护栏策略".into());
         }
         let changed = self.pressure.config != config;
-        self.pressure.config = config;
         if changed {
+            // Do not advertise shadow/disabled while a live limit is outstanding.
+            self.restore_pressure(
+                if !config.enabled {
+                    "护栏已关闭"
+                } else {
+                    "护栏策略已更新"
+                },
+                false,
+            )?;
             self.pressure
                 .diagnostics
                 .cancel("护栏开关或策略已修改，窗口已取消");
-        }
-        if !self.pressure.config.enabled {
-            self.pressure.paused = false;
             self.pressure.recovered = 0;
             self.pressure.message.clear();
-            self.restore_pressure("护栏已关闭", false)?;
-        } else if changed {
-            self.restore_pressure("护栏策略已更新", false)?;
         }
+        if !config.enabled {
+            self.pressure.paused = false;
+        }
+        self.pressure.config = config;
         Ok(())
     }
 
@@ -1304,6 +1528,19 @@ impl ControlMonitor {
             guard.diagnostics.cancel("已手动恢复或覆盖护栏，窗口已取消");
         }
         if let Some(lease) = &guard.lease {
+            if lease.shadow() {
+                let mut event = lease.event();
+                let now = timestamp();
+                event["action"] = json!("restore");
+                event["reason"] = json!(reason);
+                event["timestamp"] = json!(now);
+                event["duration_seconds"] = json!((now - lease.timestamp).max(0.));
+                event["threshold"] = json!(guard.config.threshold);
+                guard.lease = None;
+                guard.message = reason.into();
+                guard.event(event);
+                return Ok(());
+            }
             guard.restore_reason = Some(reason.into());
             guard
                 .diagnostics
@@ -1321,6 +1558,8 @@ impl ControlMonitor {
             event["reason"] = json!(reason);
             let restored_at = timestamp();
             event["timestamp"] = json!(restored_at);
+            event["duration_seconds"] = json!((restored_at - lease.timestamp).max(0.));
+            event["threshold"] = json!(guard.config.threshold);
             guard.diagnostics.restore(
                 restored_at,
                 &reason,
@@ -1365,6 +1604,9 @@ impl ControlMonitor {
             return Err("请先把护栏切换到当前窗口所需的开关状态".into());
         }
         if phase == Phase::Enabled {
+            if config.mode == GuardMode::Shadow {
+                return Err("演练不会改变限额，不能记为实控实验组".into());
+            }
             let capabilities = self.capabilities();
             if !capabilities.memory {
                 return Err(capabilities.reason);
@@ -1452,7 +1694,7 @@ impl ControlMonitor {
                 && group_pressure_allowed(
                     lease.key,
                     &lease.name,
-                    Some(&lease.group),
+                    lease.validation_group(),
                     &self.protected,
                     &config.allowlist,
                 )
@@ -1488,29 +1730,40 @@ impl ControlMonitor {
             match self.pressure_apply(row) {
                 Ok(None) => {}
                 Err(error) => self.pressure.message = format!("无法保护 {}：{error}", row.name),
-                Ok(Some((lease, baseline, before_high))) => {
-                    let diagnostics = Effect::with_baseline(
-                        lease.key,
-                        lease.name.clone(),
-                        lease.group.clone(),
-                        before_high,
-                        lease.high_bytes,
-                        lease.timestamp,
-                        pressure,
-                        baseline,
-                        pressure::read_psi(pressure::SYSTEM_PSI),
-                    );
-                    self.pressure.diagnostics.apply(diagnostics);
-                    let mut event = lease.event();
-                    event["action"] = json!("apply");
-                    event["reason"] = json!("内存 PSI 已达到阈值");
-                    self.pressure.lease = Some(lease);
-                    self.pressure.message.clear();
-                    self.pressure.event(event);
+                Ok(Some((lease, baseline))) => {
+                    self.record_pressure(lease, baseline, pressure);
                     break;
                 }
             }
         }
+    }
+    fn record_pressure(
+        &mut self,
+        lease: Lease,
+        baseline: Option<(GroupSample, String)>,
+        pressure: f64,
+    ) {
+        if let Some((sample, before)) = baseline {
+            self.pressure.diagnostics.apply(Effect::with_baseline(
+                lease.key,
+                lease.name.clone(),
+                lease.group.clone(),
+                before,
+                lease.high_bytes,
+                lease.timestamp,
+                pressure,
+                sample,
+                pressure::read_psi(pressure::SYSTEM_PSI),
+            ));
+        }
+        let mut event = lease.event();
+        event["action"] = json!("apply");
+        event["reason"] = json!("内存 PSI 已达到阈值");
+        event["threshold"] = json!(self.pressure.config.threshold);
+        event["trigger_some"] = json!(pressure);
+        self.pressure.lease = Some(lease);
+        self.pressure.message.clear();
+        self.pressure.event(event);
     }
 }
 
@@ -1526,6 +1779,7 @@ struct Refresh {
     #[serde(default)]
     rules: Vec<Rule>,
     memory_some: Option<f64>,
+    sampled_at: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -1576,6 +1830,7 @@ pub(super) fn handle(
                 rows,
                 rules,
                 memory_some,
+                sampled_at,
             } = payload_as(payload)?;
             for rule in &rules {
                 rule.limits.validate()?;
@@ -1586,6 +1841,13 @@ pub(super) fn handle(
                 state.rules(&rows, rules)
             };
             if action != "rules" {
+                let sampled_at = sampled_at
+                    .filter(|t| t.is_finite() && *t > 0.)
+                    .unwrap_or_else(timestamp);
+                if state.pressure.samples.len() == 120 {
+                    state.pressure.samples.pop_front();
+                }
+                state.pressure.samples.push_back((sampled_at, memory_some));
                 state.update_pressure(&rows, memory_some);
                 state.sample_diagnostics();
             }

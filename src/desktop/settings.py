@@ -12,7 +12,7 @@ from uuid import uuid4
 from ..core import ai
 from ..core.files import validate_plain_path
 from .process_control import normalize_limits
-from .pressure_guard import guard_config
+from .pressure_guard import guard_config, stored_guard_config
 
 
 _FILE_EXCLUSION_LIMIT = 256
@@ -88,7 +88,7 @@ class DesktopSettings:
                     fields = _rule_fields(rule['name'], rule['dimension'], rule['value'], rule['limits'])
                     rules.append({**fields, 'id': id, 'updated_at': stamp})
                 self._rules = rules
-                self._pressure_guard = guard_config(**values.get('pressure_guard', {}))
+                self._pressure_guard = stored_guard_config(values.get('pressure_guard', {}))
             else:
                 # 延续旧版主题/模型偏好；这一步不创建Qt界面。
                 from PySide6.QtCore import QSettings
@@ -216,8 +216,8 @@ class DesktopSettings:
         with self._lock:
             return dict(self._pressure_guard)
 
-    def save_pressure_guard(self, enabled, threshold, low_priority, allowlist):
-        config = guard_config(enabled, threshold, low_priority, allowlist)
+    def save_pressure_guard(self, enabled, threshold, low_priority, allowlist, mode):
+        config = guard_config(enabled, threshold, low_priority, allowlist, mode)
         with self._lock:
             self._write(self._theme, self._model, self._rules, self._long_trace_min_free_mib, pressure_guard=config)
             self._pressure_guard = config

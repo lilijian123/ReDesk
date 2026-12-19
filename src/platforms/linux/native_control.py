@@ -30,6 +30,7 @@ class NativeController:
 
     def refresh(self, rows, rules, sample):
         return self.worker.call('refresh', {'rows': self._rows(rows), 'rules': rules,
+                                            'sampled_at': (sample or {}).get('sampled_at'),
                                             'memory_some': self._memory_some(sample)})
 
     def apply_rules(self, rows, rules):
@@ -37,6 +38,7 @@ class NativeController:
 
     def update_pressure(self, rows, sample):
         return self.worker.call('update_pressure', {'rows': self._rows(rows),
+                                                    'sampled_at': (sample or {}).get('sampled_at'),
                                                     'memory_some': self._memory_some(sample)})['pressure_guard']
 
     def capabilities(self):

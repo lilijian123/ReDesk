@@ -221,7 +221,7 @@ it('抽屉接收 AI 低优先级建议但只在用户保存时写入，实时刷
     await render()
     expect(names.value).toContain('zip')
     await click(dialog,'保存护栏策略')
-    expect(desktop).toHaveBeenCalledWith('pressure_guard_save',{enabled:false,threshold:5,low_priority:['batch','reader','zip'],allowlist:['editor']})
+    expect(desktop).toHaveBeenCalledWith('pressure_guard_save',{enabled:false,mode:'shadow',threshold:5,low_priority:['batch','reader','zip'],allowlist:['editor']})
   },{kind:'low_priority',key})
 })
 
@@ -285,5 +285,32 @@ it('进程资源分栏按需读取命令行，保留线程、文件、限额与�
     expect(stop.textContent).toContain('PID 73')
     expect(button(stop,'确认发送 SIGTERM').disabled).toBe(true)
     expect(desktop).not.toHaveBeenCalledWith('process_stop',expect.anything())
+  })
+})
+
+it('在 PSI 曲线上按时间标注演练事件，不把演练作为实际实验或接管',async()=>{
+  await withMemory(async(host,state,render)=>{
+    const guard=state.control.pressure_guard
+    guard.config={...guard.config,mode:'shadow',enabled:true}
+    guard.samples=[[100,3],[101,12],[108,null],[109,2]]
+    const event = {key,name:'batch',kind:'temporary',mode:'shadow',high_bytes:1<<25,
+      threshold:10,trigger_some:12,action:'apply',timestamp:101,reason:'内存 PSI 已达到阈值'} as const
+    guard.events=[{...event,timestamp:109,action:'restore',duration_seconds:8},event]
+    await render()
+    await click(host,'护栏诊断')
+    const dialog=host.querySelector('dialog[aria-label="护栏效果诊断"]')!
+    const chart=dialog.querySelector('svg[aria-label="内存 PSI 与治理动作"]')!
+    expect(chart.querySelectorAll('[data-mode="shadow"]')).toHaveLength(2)
+    expect(chart.querySelectorAll('polyline')).toHaveLength(1)
+    expect(dialog.textContent).toContain('演练恢复')
+    expect(dialog.textContent).toContain('8.0 秒')
+    expect(dialog.textContent).toContain('阈值 10%')
+    expect(button(dialog,'记录实验（护栏开启）').disabled).toBe(true)
+    expect(host.textContent).not.toContain('正在接管')
+    guard.diagnostics=undefined // Fallback still exposes the measured series and event details.
+    await render()
+    expect(dialog.querySelector('svg[aria-label="内存 PSI 与治理动作"]')).not.toBeNull()
+    expect(dialog.textContent).toContain('持续 8.0 秒')
+    expect(dialog.textContent).toContain('实控对比不可用')
   })
 })

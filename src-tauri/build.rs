@@ -5,6 +5,7 @@ fn main() {
             "export_trace",
             "export_txt",
             "export_fio",
+            "export_fio_comparison",
         ]),
     ))
     .expect("build ReDesk Tauri assets");

@@ -5,7 +5,7 @@ set -euo pipefail
 if [[ ${1:-} == --help ]]; then
     printf '%s\n' '用法：REDESK_CGROUP_ROOT=已委派子树 tools/verify_cgroup_guard.sh' \
         '以普通用户在专用委派子树上运行。另开终端，以相同 REDESK_CGROUP_ROOT 执行 ./run.sh。' \
-        '测试内存限制为 384 MiB，界面阈值设为 0.1%。测试时保持 ReDesk 打开，等待自动恢复。'
+        '测试内存限制为 384 MiB，界面须选择「实控」，阈值设为 0.1%。测试时保持 ReDesk 打开，等待自动恢复。'
     exit 0
 fi
 
@@ -143,7 +143,7 @@ initial_high=$high initial_count=$count
 printf 'PASS · (a) 触发前 memory.high=%s，events.high=%s\n' "$initial_high" "$initial_count"
 printf '目标 PID=%s，进程名=%s，初始组=%s\n' "$load_pid" "$name" "$target_group"
 printf '在另一个终端执行 REDESK_CGROUP_ROOT=%q ./run.sh\n' "$root"
-printf '在「内存监测 → 护栏策略」将 %s 设为首个低优先级进程，阈值设为 %s%%，保存后开启护栏。\n' "$name" "$threshold"
+printf '在「内存监测 → 护栏策略」将 %s 设为首个低优先级进程，阈值设为 %s%%，选择「实控」并确认，保存后开启护栏。\n' "$name" "$threshold"
 printf '确认目标不在白名单，也未命中持久化限额规则。准备就绪后按 Enter（最多等待 180 秒）。\n'
 for ((i=0; i<180; i++)); do
     if read -r -t 1; then break; fi
@@ -203,7 +203,7 @@ for ((i=0; i<120; i++)); do
     if [[ -f $work/released && $group == "$target_group" && $high == "$initial_high" && ! -d $applied_group ]]; then
         passed=yes
         printf 'PASS · (c) 同一 PID 已返回原组，原限额为 %s，临时组已删除。\n' "$high"
-        printf '可在 ReDesk「护栏事件」核对恢复原因，并移除测试进程名、还原阈值。\n'
+        printf '可在 ReDesk「护栏事件」核对恢复原因，并移除测试进程名、还原阈值和原先模式。\n'
         exit 0
     fi
 done

@@ -177,7 +177,7 @@ class LinuxWorkspaceTests(TestCase):
         backend.capabilities.return_value = {'memory': True, 'reason': ''}
         backend.pressure_apply.return_value = {'kind': 'temporary', 'high_bytes': 100}
         guard = PressureGuard(backend, protected_pids={1, 5}, config={
-            'enabled': True, 'threshold': 10, 'low_priority': ['blocked', 'first', 'second'],
+            'enabled': True, 'mode': 'live', 'threshold': 10, 'low_priority': ['blocked', 'first', 'second'],
             'allowlist': ['blocked'],
         })
         rows = [SimpleNamespace(key=(pid, 100.), name=name, rss=size * 1024**2) for pid,name,size in (
@@ -211,6 +211,91 @@ class LinuxWorkspaceTests(TestCase):
         guard.update(rows, {'memory': {'some': 20}})
         self.assertIsNone(guard.state()['active'])
         self.assertEqual(backend.pressure_apply.call_count, 3)
+
+    def test_shadow_observes_five_lows_without_mutating_candidate(self):
+        import psutil
+        from src.desktop.pressure_guard import guard_config
+        from src.platforms.linux.control import Controller
+        from src.platforms.linux.identity import process_created
+
+        with TemporaryDirectory() as directory:
+            mount = Path(directory)
+            root = mount / 'delegated'
+            root.mkdir()
+            (mount / 'cgroup.controllers').write_text('cpu memory io')
+            (root / 'cgroup.subtree_control').write_text('cpu memory io')
+            (root / 'cgroup.procs').write_text('')
+            process = psutil.Process()
+            row = SimpleNamespace(name=process.name(), key=(process.pid, process_created(process)), rss=100<<20)
+            backend = Controller(root, mount)
+            snapshot = lambda: {p.relative_to(mount): p.read_bytes() for p in mount.rglob('*') if p.is_file()}
+            before = snapshot()
+            guard = PressureGuard(backend, set(), guard_config(True, 10, [row.name], [], 'shadow'))
+            with patch.object(backend, '_membership', return_value=root), \
+                 patch.object(backend, '_write_high', side_effect=AssertionError('controller write')), \
+                 patch.object(backend, 'pressure_apply', side_effect=AssertionError('live apply')), \
+                 patch.object(backend, 'pressure_restore', side_effect=AssertionError('live restore')):
+                guard.update([row], {'sampled_at': 1000., 'memory': {'some': 9.9}})
+                self.assertEqual(guard.state()['samples'], [(1000., 9.9)])
+                self.assertFalse(guard.state()['events'])
+                guard.update([row], {'memory': {'some': 10}})
+                self.assertIsNone(guard.state()['active'])
+                self.assertEqual(guard.state()['shadow_active']['high_bytes'], 80<<20)
+                for _ in range(4):
+                    guard.update([row], {'memory': {'some': 5}})
+                self.assertIsNotNone(guard.state()['shadow_active'])
+                guard.update([row], {'memory': {'some': 5}})
+                self.assertIsNone(guard.state()['shadow_active'])
+                restore, apply = guard.state()['events']
+                self.assertEqual((restore['action'], apply['action']), ('restore', 'apply'))
+                self.assertEqual((apply['threshold'], apply['trigger_some']), (10, 10))
+                self.assertGreaterEqual(restore['duration_seconds'], 0)
+                for _ in range(130):
+                    guard.update([], {})
+                self.assertEqual(len(guard.state()['samples']), 120)
+                self.assertTrue(all(value is None for _,value in guard.state()['samples']))
+            self.assertEqual(snapshot(), before)
+            self.assertEqual(list(root.glob('redesk-guard-*')), [])
+
+    def test_guard_settings_migrate_and_only_persist_after_release(self):
+        import json
+        import threading
+        from src.desktop.api import DesktopApi
+        from src.desktop.settings import DesktopSettings
+        from src.desktop.process_control import ProcessControl
+
+        with TemporaryDirectory() as directory, patch('src.core.ai.read_secret', return_value=''):
+            root = Path(directory)
+            path = root / '.desktop-settings.json'
+            data = dict(enabled=False, threshold=5, low_priority=['compile'], allowlist=[])
+            path.write_text(json.dumps({'pressure_guard': data}))
+            self.assertEqual(DesktopSettings(root).pressure_guard()['mode'], 'shadow')
+            data['enabled'] = True
+            path.write_text(json.dumps({'pressure_guard': data}))
+            api = DesktopApi.__new__(DesktopApi)
+            api._lock = threading.RLock()
+            api._settings = DesktopSettings(root)
+            self.assertEqual(api._settings.pressure_guard()['mode'], 'live')
+            backend = Mock()
+            backend.capabilities.return_value = {'memory': True, 'reason': ''}
+            backend.pressure_allowed.return_value = True
+            backend.pressure_apply.return_value = {'kind':'managed', 'high_bytes':4096}
+            backend.pressure_restore.side_effect = [OSError('busy'), '']
+            api._control = ProcessControl(backend=backend, pressure_config=api._settings.pressure_guard())
+            self.addCleanup(api._control.shutdown)
+            api._control.update_pressure([SimpleNamespace(key=(12897,2.),name='compile',rss=100<<20)], {'memory':{'some':7}})
+            previous = path.read_bytes()
+            with self.assertRaises(OSError):
+                api._save_pressure_guard(**data, mode='shadow')
+            self.assertEqual(path.read_bytes(), previous)
+            self.assertIsNotNone(api._control.state()['pressure_guard']['active'])
+            self.assertEqual(api._save_pressure_guard(**data, mode='shadow')['mode'], 'shadow')
+            self.assertEqual(DesktopSettings(root).pressure_guard()['mode'], 'shadow')
+            self.assertIsNone(api._control.state()['pressure_guard']['active'])
+            with patch.object(api._settings, '_write', side_effect=OSError('disk full')), self.assertRaises(OSError):
+                api._save_pressure_guard(**data, mode='live')
+            self.assertEqual(api._control.state()['pressure_guard']['config']['mode'], 'shadow')
+            self.assertEqual(DesktopSettings(root).pressure_guard()['mode'], 'shadow')
 
     def test_growth_accumulates_net_changes_and_ranks_trace_evidence(self):
         from src.core.files import DirectorySnapshot, FileRecord

@@ -170,7 +170,7 @@ class ProcessService:
                 self._icon_queue = {key:None for key in self._icon_queue if key in active}
                 self._icon_pending.intersection_update(active)
         if self._on_refresh is not None and control_rows is not None and not self._closed.is_set():
-            self._on_refresh(control_rows, pressure)
+            self._on_refresh(control_rows, {**(pressure or {}), 'sampled_at': snapshot.timestamp})
 
     def incident_replay(self):
         if self._native_process is None:

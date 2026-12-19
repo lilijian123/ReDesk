@@ -17,6 +17,7 @@ from .settings import DesktopSettings
 from .files import FileService
 from .resources import AppService, ProcessService
 from .process_control import ProcessControl
+from .pressure_guard import guard_config
 from .directory_governance import DirectoryService, _MATRIX
 from .dependencies import DependencyService
 from .python_environments import PythonEnvironmentService
@@ -60,9 +61,13 @@ class DesktopApi:
     def _save_pressure_guard(self, **data):
         if system.NAME != 'Linux':
             raise ValueError('压力护栏仅支持 Linux')
-        config = self._settings.save_pressure_guard(**data)
-        self._control.configure_pressure(config)
-        return config
+        if not {'enabled', 'threshold', 'low_priority', 'allowlist'} <= data.keys():
+            raise ValueError('护栏策略不完整')
+        with self._lock:
+            current = self._settings.pressure_guard()
+            config = guard_config(**{'mode': current['mode'], **data})
+            self._control.configure_pressure(config, persist=lambda: self._settings.save_pressure_guard(**config))
+            return config
 
     def call(self, action, payload=None):
         try:
@@ -242,7 +247,7 @@ class DesktopApi:
             active = (control.get('pressure_guard') or {}).get('active')
             summary['can_suggest_low_priority'] = match not in config['allowlist'] + config['low_priority']
             summary['pressure_guard'] = {
-                'enabled': config['enabled'], 'threshold': config['threshold'],
+                'enabled': config['enabled'], 'threshold': config['threshold'], 'mode': config.get('mode', 'live'),
                 'low_priority': match in config['low_priority'], 'allowlisted': match in config['allowlist'],
                 'protecting_target': bool(active and tuple(active['key']) == identity),
             }

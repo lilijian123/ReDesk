@@ -7,6 +7,7 @@ import { MetricCard } from '../components/MetricCard'
 import { Sparkline } from '../components/Sparkline'
 import { StatusBadge } from '../components/StatusBadge'
 import { ErrorNotice, useOperation } from '../components/ui'
+import { GuardCurve, actionLabel } from './GuardTimeline'
 import { PressureDiagnostics } from './PressureDiagnostics'
 import type { DesktopState, Key, PressureGuardState, PressureProtection, PressureSample } from '../lib/contracts'
 import { formatBytes } from '../lib/format'
@@ -65,6 +66,7 @@ function GuardSettings({guard,sample,reason,selectedName,suggestion,onClose}: {
 }) {
   const {run,busy,error} = useOperation()
   const config = guard?.config
+  const [mode,setMode]=useState<'live'|'shadow'>(config?.mode??(config?.enabled?'live':'shadow'))
   const priority = useRef<HTMLTextAreaElement>(null)
   const inList = (name:string)=>config?.low_priority.includes(name.toLowerCase()) || config?.allowlist.includes(name.toLowerCase())
   const prefill = suggestion && !inList(suggestion) ? suggestion : undefined
@@ -81,7 +83,7 @@ function GuardSettings({guard,sample,reason,selectedName,suggestion,onClose}: {
     const data = new FormData(event.currentTarget)
     const names = (field:string) => String(data.get(field)??'').split('\n').map(name=>name.trim()).filter(Boolean)
     void run(async()=>{
-      await desktop('pressure_guard_save',{enabled:data.has('enabled'),threshold:Number(data.get('threshold')),
+      await desktop('pressure_guard_save',{enabled:data.has('enabled'),mode,threshold:Number(data.get('threshold')),
         low_priority:names('low_priority'),allowlist:names('allowlist')})
       onClose()
     })
@@ -95,6 +97,13 @@ function GuardSettings({guard,sample,reason,selectedName,suggestion,onClose}: {
               <label className="memory-inline"><input type="checkbox" name="enabled" defaultChecked={config.enabled}/>OOM 预防护栏</label>
               <InfoTip label="护栏触发原理">按内存 PSI some avg10 触发，I/O 仅供观察。按名单顺序和 RSS 从高到低选择一个至少占用 64 MiB 的合格进程。连续 5 次低于或等于阈值一半后恢复。</InfoTip>
             </div>
+            <label>运行模式
+              <select name="mode" value={mode} onChange={e=>setMode(e.target.value==='live'?'live':'shadow')}>
+                <option value="shadow">演练（只观察）</option><option value="live">实控（写入软限额）</option>
+              </select>
+            </label>
+            {mode==='live' && (config.mode??(config.enabled?'live':'shadow'))!=='live' &&
+              <label className="memory-inline"><input type="checkbox" required/>确认后续启用时允许写入 memory.high</label>}
             {recording && <p role="status">诊断记录中。请先完成或取消记录，再修改策略。</p>}
             {reason && <p className="warning">{reason}</p>}
             {prefill && <p role="status">已填入 AI 建议。请核对同名进程，保存后才会生效。</p>}
@@ -111,7 +120,7 @@ function GuardSettings({guard,sample,reason,selectedName,suggestion,onClose}: {
             <label>白名单进程名 <small>每行一个，优先排除</small>
               <textarea name="allowlist" rows={3} defaultValue={config.allowlist.join('\n')}/>
             </label>
-            <p className="memory-caution">开启后会对名单中的同名进程收紧内存软限额，可能使其变慢。{guard.active && '更改策略将先恢复当前接管的限额。'}</p>
+            <p className="memory-caution">{mode==='shadow'?'只记录本会收紧的合格进程和拟议软限额，不写 cgroup，也不回放动作。':'实控会收紧合格进程的内存软限额，可能使其变慢。'}{guard.active && '更改策略将先恢复当前接管的限额。'}</p>
             <button type="submit" className="primary">保存护栏策略</button>
           </fieldset>
         </form>
@@ -119,7 +128,7 @@ function GuardSettings({guard,sample,reason,selectedName,suggestion,onClose}: {
         {guard.message && <p role="status">{guard.message}</p>}
         {!!guard.events.length && <AdvancedOptions title={'护栏事件 · '+guard.events.length}>
           <ol className="memory-event-list">{guard.events.map(event=><li key={event.timestamp+'-'+event.action}>
-            <strong>{new Date(event.timestamp*1000).toLocaleTimeString()} · {event.name} · {event.action==='restore'?'恢复':'触发'}</strong>
+            <strong>{new Date(event.timestamp*1000).toLocaleTimeString()} · {event.name} · {actionLabel(event)}</strong>
             <span>{pressureLabel(event.kind)} · {event.reason}</span>
           </li>)}</ol>
         </AdvancedOptions>}
@@ -131,12 +140,13 @@ function GuardSettings({guard,sample,reason,selectedName,suggestion,onClose}: {
 
 function GuardStatus({guard,reason,linux,hasPsi}: {guard:PressureGuardState|null; reason?:string; linux:boolean; hasPsi:boolean}) {
   if (!linux || !guard) return <StatusBadge>{linux?'不可用':'仅 Linux'}</StatusBadge>
+  if (guard.shadow_active) return <StatusBadge tone="info">演练命中 · 未写入</StatusBadge>
   if (guard.active) return <StatusBadge tone="info">正在接管</StatusBadge>
   if (!guard.config.enabled) return <StatusBadge>已关闭</StatusBadge>
   if (guard.paused) return <StatusBadge tone="warning">已暂停</StatusBadge>
-  if (reason || !hasPsi) return <StatusBadge tone="warning">已开启 · 受限</StatusBadge>
+  if (reason || !hasPsi) return <StatusBadge tone="warning">{guard.config.mode==='shadow'?'演练 · 受限':'已开启 · 受限'}</StatusBadge>
   if (!guard.config.low_priority.length) return <StatusBadge tone="warning">已开启 · 待配置</StatusBadge>
-  return <StatusBadge tone="success">已开启</StatusBadge>
+  return <StatusBadge tone="success">{guard.config.mode==='shadow'?'演练中':'已开启'}</StatusBadge>
 }
 
 export function PressurePanel({platform,memory,guard,reason,selectedName,selectedKey,recommendation,onRules}: {
@@ -195,7 +205,8 @@ export function PressurePanel({platform,memory,guard,reason,selectedName,selecte
       <MetricCard label="内存压力 PSI" help={<InfoTip label="PSI 指标说明">avg10 表示约 10 秒内的平均停顿占比。some 是至少一个任务受阻，full 是所有非空闲任务同时受阻。护栏只按内存 some 触发。</InfoTip>}
         value={psi ? <span className="memory-inline">{metered(psi.some)}
           {guard && <StatusBadge tone={elevated?'warning':'success'}>{elevated?'已达阈值':'阈值内'}</StatusBadge>}</span> : linux?'暂无指标':'仅 Linux'}>
-        {psi && <Sparkline values={history.map(point=>point.psi)} label="内存压力趋势"/>}
+        {psi && (guard && (guard.config.enabled || guard.events.length>0)
+          ? <GuardCurve guard={guard} compact entries={history.flatMap(p=>p.at===null?[]:[[p.at,p.psi] as [number,number|null]])}/> : <Sparkline values={history.map(point=>point.psi)} label="内存压力趋势"/>)}
         <span className="memory-caption">I/O 压力　{sample?.io ? metered(sample.io.some) : '—'}</span>
       </MetricCard>
       <MetricCard label="Swap / ZRAM" help={<InfoTip label="交换区说明">Swap 显示已用量和总容量。ZRAM 显示压缩后实际占用的内存，逻辑数据量和容量可在护栏设置中查看。</InfoTip>}
@@ -206,7 +217,7 @@ export function PressurePanel({platform,memory,guard,reason,selectedName,selecte
       <MetricCard label="OOM 护栏" help={<InfoTip label="护栏说明">只对低优先级名单中符合条件的进程设置内存软限额，一次接管一个进程。白名单优先排除。</InfoTip>}
         value={<GuardStatus guard={guard} reason={reason} linux={linux} hasPsi={!!psi}/>}>
         {linux && guard && <><span className="memory-guard-detail"><ShieldCheck size={16} aria-hidden="true"/>阈值 {guard.config.threshold}%</span>
-          <span className="memory-caption">{guard.active ? '接管 '+guard.active.name : guard.config.low_priority.length+' 个低优先级进程名'}</span></>}
+          <span className="memory-caption">{guard.shadow_active?'拟收紧 '+guard.shadow_active.name:guard.active ? '接管 '+guard.active.name : guard.config.low_priority.length+' 个低优先级进程名'}</span></>}
       </MetricCard>
     </div>
     {linux && guard?.active && <div className="memory-restore" role="status">
@@ -214,6 +225,11 @@ export function PressurePanel({platform,memory,guard,reason,selectedName,selecte
       <span>{guard.active.name} · PID {guard.active.key[0]} · memory.high {formatBytes(guard.active.high_bytes)}</span>
       {recording && <span className="warning">恢复将取消本段记录</span>}
       <button disabled={busy} onClick={()=>void run(async()=>{await desktop('pressure_guard_restore')})}>一键恢复</button>
+    </div>}
+    {linux && guard?.shadow_active && <div className="memory-restore" role="status">
+      <strong>演练命中 · 未写入</strong>
+      <span>{guard.shadow_active.name} · PID {guard.shadow_active.key[0]} · 拟议 memory.high {formatBytes(guard.shadow_active.high_bytes)}</span>
+      <button disabled={busy} onClick={()=>void run(async()=>{await desktop('pressure_guard_restore')})}>结束本轮演练</button>
     </div>}
     {guard?.paused && <p className="memory-caution">本轮自动保护已暂停，压力回落后重新待命。</p>}
     {guard?.message && guard.message!==reason && <p className="memory-notice" role="status">{guard.message}</p>}

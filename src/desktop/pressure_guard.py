@@ -5,7 +5,9 @@ import time
 import psutil
 
 
-def guard_config(enabled=False, threshold=10, low_priority=None, allowlist=None):
+def guard_config(enabled=False, threshold=10, low_priority=None, allowlist=None, mode="shadow"):
+    if mode not in ("live", "shadow"):
+        raise ValueError("无效的护栏模式")
     if type(enabled) is not bool or type(threshold) not in (int, float) or not .1 <= threshold <= 100:
         raise ValueError('内存 PSI 阈值必须在 0.1% 到 100% 之间')
     lists = []
@@ -14,36 +16,44 @@ def guard_config(enabled=False, threshold=10, low_priority=None, allowlist=None)
         if not isinstance(values, list) or any(not isinstance(value, str) or not value.strip() for value in values):
             raise ValueError('请输入有效的进程名称')
         lists.append(list(dict.fromkeys(value.strip().casefold() for value in values)))
-    return dict(enabled=enabled, threshold=threshold, low_priority=lists[0], allowlist=lists[1])
+    return dict(enabled=enabled, mode=mode, threshold=threshold, low_priority=lists[0], allowlist=lists[1])
+
+
+def stored_guard_config(values):
+    if not isinstance(values, dict):
+        raise ValueError('无效的护栏配置')
+    # Only an explicitly enabled legacy rule continues enforcing real limits.
+    return guard_config(**{'mode': 'live' if values.get('enabled') else 'shadow', **values})
 
 
 class PressureGuard:
     def __init__(self, backend, protected_pids, config=None):
         self._backend = backend
         self._protected_pids = protected_pids
-        self._config = config if config is not None else guard_config()
+        self._config = stored_guard_config(config) if config is not None else guard_config()
         self._active = None
         self._lease = None
         self._restore_reason = None
         self._events = deque(maxlen=20)
+        self._samples = deque(maxlen=120)
         self._paused = False
         self._recovered = 0
         self._message = ''
 
     def state(self):
-        return dict(config=self._config, active=self._active, paused=self._paused,
+        shadow = self._active and self._active['mode'] == 'shadow'
+        return dict(config=self._config, active=None if shadow else self._active,
+                    shadow_active=self._active if shadow else None, samples=list(self._samples), paused=self._paused,
                     events=list(reversed(self._events)), message=self._message)
 
     def configure(self, config):
-        changed = config != self._config
-        self._config = config
-        if not config['enabled']:
-            self._paused = False
+        if config != self._config:
+            self.restore('护栏策略已更新' if config['enabled'] else '护栏已关闭')
             self._recovered = 0
             self._message = ''
-            self.restore('护栏已关闭')
-        elif changed:
-            self.restore('护栏策略已更新')
+        if not config['enabled']:
+            self._paused = False
+        self._config = config
 
     def restore(self, reason='手动恢复', manual=False):
         if manual:
@@ -52,11 +62,13 @@ class PressureGuard:
         if self._active:
             self._restore_reason = reason
             try:
-                note = self._backend.pressure_restore(self._lease)
+                note = '' if self._active['mode'] == 'shadow' else self._backend.pressure_restore(self._lease)
             except (OSError, ValueError) as error:
                 self._message = '恢复未完成：' + str(error)
                 raise
-            self._events.append({**self._active, 'action': 'restore', 'timestamp': time.time(), 'reason': note or reason})
+            now = time.time()
+            self._events.append({**self._active, 'action': 'restore', 'timestamp': now, 'reason': note or reason,
+                                 'duration_seconds': max(0, now-self._active['timestamp'])})
             self._active = self._lease = self._restore_reason = None
             self._message = note or reason
 
@@ -68,6 +80,7 @@ class PressureGuard:
         config = self._config
         memory = sample.get('memory') if sample else None
         pressure = memory['some'] if memory else None
+        self._samples.append(((sample or {}).get('sampled_at') or time.time(), pressure))
         allowlist = frozenset(config['allowlist'])
         ranked = {name: rank for rank, name in enumerate(config['low_priority'])}
         try:
@@ -113,13 +126,17 @@ class PressureGuard:
             try:
                 if not self._backend.pressure_allowed(row.key, row.name, self._protected_pids, allowlist):
                     continue
-                lease = self._backend.pressure_apply(row.key, row.rss)
+                if config['mode'] == 'shadow':
+                    lease = self._backend.pressure_preview(row.key, row.rss)
+                else:
+                    lease = self._backend.pressure_apply(row.key, row.rss)
                 if lease is None:
                     continue
             except (OSError, ValueError, psutil.Error) as error:
                 self._message = '无法保护 ' + row.name + '：' + str(error)
                 continue
-            self._active = dict(key=row.key, name=row.name, kind=lease['kind'],
+            self._active = dict(key=row.key, name=row.name, kind=lease['kind'], mode=config['mode'],
+                                threshold=config['threshold'], trigger_some=pressure,
                                 high_bytes=lease['high_bytes'], timestamp=time.time())
             self._lease = lease
             self._message = ''

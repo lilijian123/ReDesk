@@ -93,7 +93,7 @@ export function AiPanel({input,subject,close=()=>{}}:Partial<ReportProps>) {
   const managed = control?.managed.find(item=>item.active && sameProcess(proc?.key,item.key))
   const guard = control?.pressure_guard
   const protectedNow = sameProcess(proc?.key,guard?.active?.key) ? guard?.active : undefined
-  const guardTimes = guard?.events.filter(item=>item.action==='apply'&&sameProcess(proc?.key,item.key)).map(item=>item.timestamp)
+  const guardTimes = guard?.events.filter(item=>item.action==='apply'&&item.mode!=='shadow'&&sameProcess(proc?.key,item.key)).map(item=>item.timestamp)
   const choices = file ? (answer && input?.mode==='cleanup' && 'id' in input.file && file.complete ? fileChoices : [])
     : proc && answer ? processChoices(proc,diagnosis,answer.actions??[],control,boot.platform==='Linux',sample) : []
   const report = answer ? reportText(file?.name??proc?.name??'',proc?.key,sample,file,diagnosis,answer.text!,choices) : ''

@@ -1,0 +1,15 @@
+.fio-comparison { min-width:0;display:grid;gap:.65rem; }
+.fio-comparison h2,.fio-comparison p { margin:0; }
+.fio-sources { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:.65rem; }
+.fio-source { min-width:0;display:grid;align-content:start;gap:.3rem;background:var(--surface);padding:.65rem;border-radius:.45rem; }
+.fio-source label { display:grid;gap:.3rem;font-weight:600; }
+.fio-source input { width:100%;min-width:0;font:inherit;font-size:.82rem; }
+.fio-source [role=alert] { color:var(--danger); }
+.fio-comparison small,.fio-comparison details { overflow-wrap:anywhere; }
+.fio-comparison details>summary { cursor:pointer; }
+.fio-table-wrap { overflow:auto; }
+.fio-comparison table { width:100%;font-size:.85rem;border-collapse:collapse;font-variant-numeric:tabular-nums; }
+.fio-comparison th,.fio-comparison td { text-align:right;padding:.3rem .45rem;border-bottom:1px solid var(--line); }
+.fio-comparison th:first-child,.fio-comparison caption { text-align:left; }
+.fio-comparison caption { font-weight:650; }
+.fio-caveats { margin:0;padding-left:1.3rem;color:var(--muted);font-size:.85rem; }
