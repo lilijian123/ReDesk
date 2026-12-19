@@ -1,4 +1,4 @@
-import { lazy, Suspense, useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Activity, ArrowUpRight, ChartNoAxesCombined, CircleAlert, CircleCheck, Cpu, FileText, Files, Info, ShieldCheck, TriangleAlert } from 'lucide-react'
 import { AdvancedOptions } from './AdvancedOptions'
@@ -8,7 +8,6 @@ import { confidence, duration, statuses, trends, type AiSubject, type FileInfo }
 import { formatAiReply, formatBytes } from '../lib/format'
 import { desktop } from '../lib/tauri'
 
-const RequestEditor = lazy(()=>import('./RequestEditor'))
 const symbols = {stable:CircleCheck,observe:Info,risk:TriangleAlert,high_risk:CircleAlert,insufficient:Info}
 
 export function AiIdentity({subject,sample,file}:{subject:AiSubject;sample?:AiSample;file?:FileInfo}) {
@@ -109,9 +108,10 @@ export function AiDisclosure({mode,request}:{mode:AiRequest['mode'];request?:num
         {mode==='process' && '另含近期 RSS、程序与选项名、cgroup 路径、系统压力、Swap、ZRAM 和护栏状态。'}</p>
       <ErrorNotice error={sent.error}/>
       {show && request && (sent.data ?
-        <Suspense fallback={<p>加载请求预览…</p>}>
-          <RequestEditor text={sent.data.messages.filter(message=>message.role==='user').map(message=>message.content).join('\n')}/>
-        </Suspense> : sent.isPending && <p role="status">读取中…</p>)}
+        <textarea className="ai-request-preview" aria-label="发送给 AI 的数据（只读）"
+          readOnly rows={10} wrap="soft" spellCheck={false}
+          value={sent.data.messages.filter(message=>message.role==='user').map(message=>message.content).join('\n')}/>
+        : sent.isPending && <p role="status">读取中…</p>)}
     </AdvancedOptions>
   </section>
 }

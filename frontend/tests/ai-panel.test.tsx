@@ -10,7 +10,6 @@ import type { AiDiagnosis, AiSample, Boot, DesktopState, FileRow, Key } from '..
 import { desktop } from '../src/lib/tauri'
 
 vi.mock('../src/lib/tauri',()=>({desktop:vi.fn(),errorMessage:String}))
-vi.mock('../src/components/RequestEditor',()=>({default:({text}:{text:string})=><pre>{text}</pre>}))
 
 const key:Key = [48,108.25]
 const process = {kind:'process' as const,key,name:'Reader',icon:'data:image/png;base64,AA=='}
@@ -119,13 +118,30 @@ it('详情入口等待选择分析或预测，发送身份校验键，刷新保�
 it('取消绑定当前请求；元数据按需读取且仅读取本代发送的内容',async()=>{
   await render(row,{busy:true,diagnosis:undefined,text:''})
   expect(desktop).toHaveBeenCalledTimes(1)
-  vi.mocked(desktop).mockResolvedValueOnce({messages:[{role:'user',content:'{"process":{"pid":48}}'}]})
+  const metadata = '{"process":{"pid":48},"note":"<b>'+'元数据'.repeat(5000)+'</b>"}'
+  const details = '  第二段\n原文结尾  '
+  vi.mocked(desktop).mockResolvedValueOnce({messages:[
+    {role:'system',content:'不显示的系统指令'},
+    {role:'user',content:metadata},{role:'user',content:details},
+  ]})
+  const field = ()=>host.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给 AI 的数据（只读）"]')
+  expect(field()).toBeNull()
   await act(async()=>{
     const summary=[...host.querySelectorAll('summary')].find(s=>s.textContent?.includes('发送给 AI'))!
     summary.click()
     summary.parentElement!.dispatchEvent(new Event('toggle'))
   })
   expect(desktop).toHaveBeenLastCalledWith('ai_request',{request:4})
+  await act(async()=>vi.waitFor(()=>expect(field()).not.toBeNull()))
+  const preview = field()!
+  expect(preview.readOnly).toBe(true)
+  expect(preview.value).toBe(metadata+'\n'+details)
+  expect(preview.querySelector('b')).toBeNull()
+  preview.focus()
+  expect(document.activeElement).toBe(preview)
+  preview.select()
+  expect(preview.selectionStart).toBe(0)
+  expect(preview.selectionEnd).toBe(preview.value.length)
   await click('停止请求')
   expect(desktop).toHaveBeenLastCalledWith('ai_cancel',{request:4})
 })

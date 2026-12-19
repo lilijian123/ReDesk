@@ -115,6 +115,10 @@
 .ai-disclosure>p svg { flex:none;margin-top:1px; }
 .ai-disclosure .rd-advanced>summary { font-size:13px;font-weight:500;color:var(--ai-blue); }
 .ai-disclosure .rd-advanced-content>p { margin-bottom:8px; }
+.ai-request-preview {
+  display:block;width:100%;max-height:35dvh;resize:none;padding:10px;border:1px solid var(--ai-border);border-radius:8px;
+  background:var(--ai-soft);color:var(--ai-title);font:12px/1.45 ui-monospace,monospace;
+}
 .ai-footer { border-top:1px solid var(--ai-border);flex-wrap:wrap; }
 .ai-footer>span { color:var(--ai-muted);font-size:12px;flex:1; }
 .ai-footer>button {
