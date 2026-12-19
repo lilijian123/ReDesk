@@ -35,6 +35,18 @@ class RecoveryChecks(unittest.TestCase):
             launch.assert_called_once()
         return long_trace._read_state(self.path)
 
+    def test_old_capture_without_display_fields_remains_accessible(self):
+        legacy = {key: value for key, value in self.state.items()
+                  if key not in ('options', 'samples', 'devices', 'read_count', 'write_count')}
+        long_trace._write_state(self.path, legacy)
+        for live in (False, True):
+            listing = self.service.state(live=live)
+            self.assertEqual(listing.get('unreadable_sessions', 0), 0)
+            session, = listing['sessions']
+            self.assertEqual((session['id'], session['devices'], session['samples'], session['options']),
+                             (self.path.stem, ['/dev/sda'], [], {}))
+        self.assertEqual(long_trace._read_state(self.path), legacy)
+
     def test_short_raw_never_queues(self):
         self.raw.write_bytes(self.row)
         with patch.object(long_trace, '_launch') as launch, self.assertRaises(ValueError):

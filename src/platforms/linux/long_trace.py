@@ -159,10 +159,15 @@ class LongTraceService:
                         or state.get('status') not in (*_ACTIVE, 'stopped', 'failed')
                         or not isinstance(state.get('export'), dict)
                         or state['export'].get('status') not in ('idle', 'running', 'done', 'failed')
-                        or not isinstance(state.get('options'), dict) or not isinstance(state.get('samples'), list)
-                        or not isinstance(state.get('devices'), list)
-                        or not all(type(state.get(key)) is int for key in ('read_count', 'write_count'))):
+                        or not isinstance(state.get('options', {}), dict) or not isinstance(state.get('samples', []), list)
+                        or not isinstance(state.get('devices', []), list)
+                        or not all(key not in state or type(state[key]) is int for key in ('read_count', 'write_count'))):
                     raise ValueError('无效的会话记录')
+                # Older captures may omit display fields, but remain valid for control and export.
+                state.setdefault('options', {})
+                state.setdefault('samples', [])
+                numbers = state.get('_device_numbers')
+                state.setdefault('devices', list(numbers) if isinstance(numbers, dict) else [])
                 capture_active = state['status'] in _ACTIVE
                 export_active = state['export']['status'] == 'running'
                 if (capture_active or export_active) and not _worker_alive(state):

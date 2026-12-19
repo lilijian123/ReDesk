@@ -38,7 +38,7 @@ export type LongTraceSample = {elapsed_seconds:number; read_bytes:number; write_
 export type LongTraceSession = {
   id:string; pid:number|null; created:number|null; devices:string[]; directory:string; options:LongTraceOptions;
   status:LongTracePhase; started_at:number|null; ended_at:number|null; reason:string|null;
-  bytes_written:number; read_count:number; write_count:number; read_bytes:number; write_bytes:number; dropped:number|null;
+  bytes_written:number; read_count?:number; write_count?:number; read_bytes:number; write_bytes:number; dropped:number|null;
   features?:TraceFeatures|null; raw_path:string; target_alive:boolean|null; free_bytes:number|null; samples:LongTraceSample[];
   export:{status:'idle'|'running'|'done'|'failed'; processed_bytes:number; total_bytes:number; rows:number; path:string|null; paths:string[]; error:string|null};
   error:string|null;

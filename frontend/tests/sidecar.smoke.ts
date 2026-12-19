@@ -28,6 +28,7 @@ let fullFrames = 0
 let streamErrors = 0
 let receivedDelta = false
 let lastDemoBytes = 0
+let unreadableSessions = 0
 const incremental = process.env.REDESK_STATE_STREAM==='1'
 let signalTarget: ChildProcess | undefined
 let iconTarget: ChildProcess | undefined
@@ -41,6 +42,7 @@ async function call(action:string,payload:object={}) {
       assert.ok(value.payload.files?.workspaces)
       receivedStatePush = true
       fullFrames++
+      unreadableSessions=value.payload.long_trace?.unreadable_sessions ?? 0
       continue
     }
     if (value.event === 'python-stream-error') {
@@ -54,6 +56,7 @@ async function call(action:string,payload:object={}) {
       for (const [segments,replacement] of value.payload) {
         assert.ok(Array.isArray(segments) && segments.length>=1 && segments.length<=5)
         if (segments.length===1 && segments[0]==='demo') lastDemoBytes=replacement.log_bytes
+        if (segments.length===1 && segments[0]==='long_trace') unreadableSessions=replacement.unreadable_sessions ?? 0
       }
       receivedDelta = true
       continue
@@ -342,26 +345,28 @@ try {
     }
     assert.ok(fullFrames>original,'after a lost frame the publisher establishes a fresh delta baseline')
     assert.equal(streamErrors,0)
-    const healthy = fullFrames
-    // A corrupt metric must not kill the publication thread, leave a command
-    // pending indefinitely, or turn a partial update into a healthy state.
+    // A corrupt historical record is isolated; healthy state must keep streaming.
     const corrupt = join(longTrace,'2'.repeat(32)+'.json')
-    await writeFile(corrupt,'{"id":"bad","status":"stopped","started_at":0,"bytes_written":NaN,"export":{"status":"idle"}}')
+    await writeFile(corrupt,'{"incomplete":')
     try {
-      for (let attempt=0;attempt<30 && !streamErrors;attempt++) {
+      for (let attempt=0;attempt<30 && !unreadableSessions;attempt++) {
         await sleep(60)
         await data('bootstrap')
       }
-      assert.equal(streamErrors,1)
-      assert.equal((await call('state')).ok,false)
+      assert.equal(unreadableSessions,1)
+      const current = (await data('state')).long_trace
+      assert.equal(current.unreadable_sessions,1)
+      assert.deepEqual(current.sessions.map((item:{id:string})=>item.id),[sessionId])
+      assert.equal(streamErrors,0)
     } finally {
       await rm(corrupt,{force:true})
     }
-    for (let attempt=0;attempt<40 && fullFrames===healthy;attempt++) {
+    for (let attempt=0;attempt<40 && unreadableSessions;attempt++) {
       await sleep(60)
       await data('bootstrap')
     }
-    assert.ok(fullFrames>healthy,'a repaired session recovers automatically')
+    assert.equal(unreadableSessions,0,'the warning clears after the record is removed')
+    assert.equal(streamErrors,0)
   }
   await data('_stop_sidecar')
   child.stdin.end()

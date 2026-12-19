@@ -245,7 +245,7 @@ function SessionDetails({session}: {session:Session}) {
   return <AdvancedOptions title="会话详情与 I/O 特征" onToggle={setOpen}>
     {open && <>
       <dl className="capture-details">
-        <div><dt>I/O 事件</dt><dd>{(session.read_count+session.write_count).toLocaleString()}</dd></div>
+        <div><dt>I/O 事件</dt><dd>{session.read_count==null || session.write_count==null ? '—' : (session.read_count+session.write_count).toLocaleString()}</dd></div>
         <div><dt>丢失事件</dt><dd>{session.dropped?.toLocaleString() ?? '—'}</dd></div>
         <div><dt>输出磁盘可用</dt><dd>{formatBytes(session.free_bytes)}</dd></div>
         <div><dt>预留空间</dt><dd>{formatBytes(options.min_free_bytes)}</dd></div>
@@ -336,10 +336,10 @@ export function CapturePage() {
     <div className="capture-metrics">
       <MetricCard label="采集时长" value={clock(elapsed)}/>
       <MetricCard label="原始数据" value={formatBytes(session?.bytes_written)}/>
-      <MetricCard label="读取请求" value={session?.read_count.toLocaleString() ?? '—'}>
+      <MetricCard label="读取请求" value={session?.read_count?.toLocaleString() ?? '—'}>
         {session && <small>{formatBytes(session.read_bytes)}</small>}
       </MetricCard>
-      <MetricCard label="写入请求" value={session?.write_count.toLocaleString() ?? '—'}>
+      <MetricCard label="写入请求" value={session?.write_count?.toLocaleString() ?? '—'}>
         {session && <small>{formatBytes(session.write_bytes)}</small>}
       </MetricCard>
     </div>
