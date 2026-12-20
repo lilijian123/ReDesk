@@ -1,4 +1,5 @@
 """目录监测阈值与仅管理本应用记录的同卷回收站。"""
+from dataclasses import replace
 import hashlib
 import json
 import os
@@ -10,7 +11,7 @@ import threading
 import time
 
 from ..core.cleanup import classify_cleanup
-from ..core.files import scan_directory, stat_identity, validate_cleanup_path, validate_plain_path
+from ..core.files import FileRecord, scan_directory, stat_identity, validate_cleanup_path, validate_plain_path
 from ..core.linux_trash import move_trash_item, trash_destination, trash_info_path, write_trash_info
 from ..platforms import system
 from .directory_growth import DirectoryGrowth
@@ -218,6 +219,42 @@ class DirectoryService:
                         if len(writes) > _WRITER_PATH_LIMIT:
                             del writes[next(iter(writes))]
 
+    def _refresh(self, path, watcher, previous):
+        excluded = (self._data_home / 'Trash',) if system.NAME == 'Linux' else ()
+        patch = watcher.patch() if self._directory_worker and self._growth._worker else None
+        if patch and previous and previous[0].complete:
+            old = previous[0]
+            changed = {row[0]: FileRecord(path, *row) for row in patch['rows']}
+            # A replaced subtree or excluded trash path needs a fresh walk.
+            if not any(name in old.directories or any(_inside(r.path, p) for p in excluded)
+                       for name, r in changed.items()):
+                patch['files'] = changed
+                context = changed.copy()
+                for relative in changed:
+                    for parent in Path(relative).parents:
+                        for marker in ('Cargo.toml', 'pom.xml', 'package.json'):
+                            key = str(parent / marker)
+                            if key in old.files:
+                                context[key] = old.files[key]
+                partial = replace(old, files=context, timestamp=time.time(),
+                                  backend='python' if len(changed) < 64 else old.backend)
+                analysis = classify_cleanup(partial, cancel=self._stop)
+                return partial, analysis, patch
+        if system.NAME == 'Linux':
+            from ..platforms.linux import native_scanner
+            if native_scanner.available() and not path.is_relative_to('/usr'):
+                try:
+                    snapshot = native_scanner.scan(path, self._stop, None, 0, excluded)
+                except native_scanner.UnsupportedNames:
+                    pass
+                else:
+                    if snapshot is None:
+                        return None, None, None
+                    analysis = classify_cleanup(snapshot, cancel=self._stop)
+                    return replace(snapshot, directories=frozenset(snapshot.directories)), analysis, None
+        snapshot = scan_directory(path, cancel=self._stop, backend='python', exclude_paths=excluded)
+        return snapshot, classify_cleanup(snapshot, cancel=self._stop), None
+
     def _run(self):
         while not self._stop.wait(.1):
             with self._lock:
@@ -265,20 +302,36 @@ class DirectoryService:
                             continue
                         self._pending.pop(id, None)
                         item['busy'] = True
-                    excluded = (self._data_home / 'Trash',) if system.NAME == 'Linux' else ()
-                    snapshot = scan_directory(path, cancel=self._stop, backend='python', exclude_paths=excluded)
-                    analysis = classify_cleanup(snapshot, cancel=self._stop)
+                        previous = self._snapshots.get(id)
+                    snapshot, analysis, patch = self._refresh(Path(path), watcher, previous)
+                    if analysis is None:
+                        return
                     if self._directory_worker is not None and snapshot.errors:
                         # notify can omit inaccessible subtrees during its recursive walk.
                         watcher.close()
                     with self._lock:
                         if id not in self._roots or self._stop.is_set():
                             continue
-                        previous = self._snapshots.get(id)
-                        total = snapshot.total_bytes
+                        # Only per-path display metadata is retained. Cleanup always captures a fresh manifest.
+                        for group in analysis.items:
+                            group.records.clear()
+                        if patch:
+                            old, classified = previous
+                            for name in patch['removed']:
+                                old.files.pop(name, None)
+                                classified.pop(name, None)
+                            for name, record in patch['files'].items():
+                                old.files[name] = record
+                                classified.pop(name, None)
+                            classified.update(analysis.by_file)
+                            snapshot = replace(old, timestamp=snapshot.timestamp)
+                            total = patch['total']
+                        else:
+                            total = snapshot.total_bytes
+                            classified = analysis.by_file
                         event = self._growth.observe(id, previous[0] if previous else None, snapshot, total,
-                                                     time.monotonic(), analysis.by_file)
-                        self._snapshots[id] = (snapshot, analysis)
+                                                     time.monotonic(), classified, patch)
+                        self._snapshots[id] = (snapshot, classified)
                         self._generation += 1
                         monitoring = watcher.available
                         item.update(bytes=total, over_bytes=max(0, total - item['limit_bytes']),
@@ -337,11 +390,11 @@ class DirectoryService:
             pair = self._snapshots.get(id)
             if not pair:
                 return dict(total=0, rows=[])
-            snapshot, analysis = pair
+            snapshot, classifications = pair
             records = sorted(snapshot.files.values(), key=lambda record: (-record.size, record.relative))
             rows = []
             for record in records[offset:offset + min(limit, 200)]:
-                classified = analysis.by_file.get(record.relative)
+                classified = classifications.get(record.relative)
                 risk = classified.risk if classified else 'medium'
                 rows.append(dict(id=str(record.path), path=str(record.path), name=record.path.name, bytes=record.size,
                                  risk=risk, reason=classified.reason if classified else '用途未知，需逐项确认',

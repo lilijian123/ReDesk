@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     ffi::OsString,
-    os::unix::ffi::OsStringExt,
+    os::unix::{ffi::OsStringExt, fs::MetadataExt},
     path::PathBuf,
     sync::{mpsc, Arc, Mutex},
     thread,
@@ -26,6 +26,9 @@ enum Coverage {
 
 struct DirectoryWatch {
     coverage: Arc<Mutex<Coverage>>,
+    root: PathBuf,
+    // None requires a fresh baseline (startup, lost coverage or a large burst).
+    pending: Arc<Mutex<Option<HashSet<PathBuf>>>>,
     _stop: mpsc::Sender<()>,
 }
 
@@ -33,6 +36,9 @@ impl DirectoryWatch {
     fn start(path: PathBuf) -> Self {
         let coverage = Arc::new(Mutex::new(Coverage::Starting));
         let status = Arc::clone(&coverage);
+        let root = path.clone();
+        let pending = Arc::new(Mutex::new(None::<HashSet<PathBuf>>));
+        let changes = pending.clone();
         let (stop, closed) = mpsc::channel();
         thread::spawn(move || {
             let callback_status = Arc::clone(&status);
@@ -54,7 +60,7 @@ impl DirectoryWatch {
                             *coverage = Coverage::Lost;
                         }
                         Ok(event)
-                            if *coverage == Coverage::Clean
+                            if matches!(*coverage, Coverage::Dirty | Coverage::Clean)
                                 && matches!(
                                     event.kind,
                                     EventKind::Create(_)
@@ -64,6 +70,15 @@ impl DirectoryWatch {
                                 ) =>
                         {
                             *coverage = Coverage::Dirty;
+                            let mut pending = changes.lock().unwrap();
+                            if let Some(paths) = pending.as_mut() {
+                                if event.paths.is_empty() || paths.len() + event.paths.len() > 4096
+                                {
+                                    *pending = None;
+                                } else {
+                                    paths.extend(event.paths);
+                                }
+                            }
                         }
                         _ => {}
                     }
@@ -89,9 +104,65 @@ impl DirectoryWatch {
             *status.lock().unwrap() = Coverage::Lost;
         });
         Self {
+            root,
+            pending,
             coverage,
             _stop: stop,
         }
+    }
+
+    fn patch(&self, growth: Option<&Growth>) -> Option<Value> {
+        let events = self.pending.lock().unwrap().replace(HashSet::new())?;
+        let growth = growth?;
+        let (_, _, mut total) = growth.anchor?;
+        if events.is_empty() || self.root.canonicalize().ok()? != self.root {
+            return None;
+        }
+        let dev = self.root.symlink_metadata().ok()?.dev();
+        let mut rows = Vec::new();
+        let mut removed = Vec::new();
+        for path in events {
+            let relative = path.strip_prefix(&self.root).ok()?.to_str()?;
+            // Structural changes can affect descendants and build classification.
+            if relative.is_empty()
+                || matches!(
+                    path.file_name()?.to_str()?,
+                    "Cargo.toml" | "package.json" | "pom.xml"
+                )
+            {
+                return None;
+            }
+            let parent = path.parent()?;
+            if parent.canonicalize().ok()? != parent || parent.symlink_metadata().ok()?.dev() != dev
+            {
+                return None;
+            }
+            let encoded: String = relative
+                .as_bytes()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            let old = growth.files.get(&encoded);
+            total = total.checked_sub(old.map_or(0, |f| f[2]))?;
+            match path.symlink_metadata() {
+                Ok(meta) if meta.is_file() && meta.nlink() == 1 && meta.dev() == dev => {
+                    total = total.checked_add(meta.size())?;
+                    rows.push(json!([
+                        relative,
+                        meta.size(),
+                        meta.mtime() as i128 * 1_000_000_000 + meta.mtime_nsec() as i128,
+                        meta.dev(),
+                        meta.ino(),
+                        meta.ctime() as i128 * 1_000_000_000 + meta.ctime_nsec() as i128
+                    ]));
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound && old.is_some() => {
+                    removed.push(relative.to_owned())
+                }
+                _ => return None,
+            }
+        }
+        Some(json!({"rows":rows,"removed":removed,"total":total}))
     }
 
     fn changed(&self) -> Option<bool> {
@@ -154,6 +225,8 @@ struct Observe {
     total: u64,
     complete: bool,
     files: Vec<(String, Identity)>,
+    #[serde(default)]
+    removed: Option<Vec<String>>,
 }
 
 type Identity = [u64; 3]; // device, inode, size
@@ -187,11 +260,25 @@ impl Growth {
             timestamp,
             total,
             files,
+            removed,
             ..
         } = observation;
         let anchor = self.anchor.replace((now, timestamp, total));
-        let current = files.iter().cloned().collect();
-        let previous = std::mem::replace(&mut self.files, current);
+        let previous = if let Some(removed) = removed {
+            for path in removed {
+                self.files.remove(&path);
+            }
+            files
+                .iter()
+                .filter_map(|(path, identity)| {
+                    self.files
+                        .insert(path.clone(), *identity)
+                        .map(|old| (path.clone(), old))
+                })
+                .collect()
+        } else {
+            std::mem::replace(&mut self.files, files.iter().cloned().collect())
+        };
         let Some((start, wall, before)) = anchor else {
             return Value::Null;
         };
@@ -314,6 +401,11 @@ pub(super) fn handle(
                 .watches
                 .get(id(&payload)?)
                 .and_then(DirectoryWatch::changed)));
+        }
+        "watch_patch" => {
+            let id = id(&payload)?;
+            let watch = state.watches.get(id).ok_or("目录监听已失效")?;
+            return Ok(watch.patch(state.growth.get(id)).unwrap_or(Value::Null));
         }
         "watch_stop" => {
             state.watches.remove(id(&payload)?);

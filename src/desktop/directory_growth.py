@@ -117,14 +117,15 @@ class DirectoryGrowth:
         self.anchors.pop(id, None)
         self.changes.pop(id, None)
 
-    def observe(self, id, previous, current, total, monotonic, classification):
+    def observe(self, id, previous, current, total, monotonic, classification, patch=None):
         if self._worker is not None:
             try:
                 result = self._worker.call('observe', dict(
                     id=id, now=monotonic, timestamp=current.timestamp, total=total,
+                    removed=[os.fsencode(p).hex() for p in patch['removed']] if patch else None,
                     complete=current.complete, files=[
                         [os.fsencode(path).hex(), [record.device, record.inode, record.size]]
-                        for path, record in current.files.items()
+                        for path, record in (patch['files'] if patch else current.files).items()
                     ] if current.complete else [],
                 ))
             except (OSError, ValueError):

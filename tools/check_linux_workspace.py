@@ -416,6 +416,58 @@ class LinuxWorkspaceTests(TestCase):
             with patch('src.desktop.directory_governance._WRITER_WINDOW', 0):
                 self.assertEqual(directories.state()['roots'][0]['top_writers'], [])
 
+    @skipUnless(os.environ.get('REDESK_NATIVE_MONITOR') and os.environ.get('REDESK_NATIVE_SCANNER'),
+                '需要原生目录监听和扫描器')
+    def test_quota_file_events_apply_deltas_and_subtrees_resync(self):
+        from src.platforms.linux import native_scanner
+
+        with TemporaryDirectory() as base:
+            root = Path(base) / 'watched'
+            root.mkdir()
+            (root / 'fixed').write_bytes(b'abc')
+            service = DirectoryService(Path(base) / 'state')
+
+            def wait_for(size, name):
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    state = service.state()['roots'][0]
+                    if state['complete'] and not state['busy'] and state['bytes'] == size:
+                        rows = {row['name']: row for row in service.rows(uid)['rows']}
+                        if name in rows:
+                            return rows
+                    time.sleep(.025)
+                self.fail(str(state))
+
+            try:
+                uid = service.add(str(root), 100)['id']
+                wait_for(3, 'fixed')
+                with patch.object(native_scanner, 'scan', wraps=native_scanner.scan) as walk:
+                    model = root / 'new.gguf'
+                    model.write_bytes(b'xyz')
+                    self.assertTrue(wait_for(6, model.name)[model.name]['readonly'])
+                    model.write_bytes(b'12345')
+                    wait_for(8, model.name)
+                    other = root / 'renamed.tmp'
+                    model.rename(other)
+                    rows = wait_for(8, other.name)
+                    self.assertNotIn(model.name, rows)
+                    self.assertFalse(rows[other.name]['readonly'])
+                    with other.open('wb') as stream:
+                        stream.truncate(501 * 1024**2)
+                    wait_for(3 + 501 * 1024**2, other.name)
+                    other.unlink()
+                    wait_for(3, 'fixed')
+                    event = service.growth_history()['events'][0]
+                    self.assertEqual(event['files'][0]['path'], str(other))
+                    self.assertGreaterEqual(event['growth_bytes'], 500 * 1024**2)
+                    walk.assert_not_called()
+                    (root / 'folder').mkdir()
+                    (root / 'folder/data').write_bytes(b'a')
+                    wait_for(4, 'data')
+                    self.assertTrue(walk.called)
+            finally:
+                service.shutdown()
+
     def test_scan_exclusions_prune_nested_directories_and_files(self):
         with TemporaryDirectory() as base:
             root = Path(base)

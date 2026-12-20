@@ -155,6 +155,11 @@ class NativeDirectoryWatch:
         self.available = self._fallback.available
         return changed
 
+    def patch(self):
+        if self.available and self._fallback is None:
+            return self._worker.call('watch_patch', dict(id=self._id))
+        return None
+
     def close(self):
         if self._closed:
             return
