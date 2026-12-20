@@ -496,6 +496,9 @@ class LinuxWorkspaceTests(TestCase):
                 while service.state()['busy'] and time.monotonic() < deadline:
                     time.sleep(.02)
                 overview = service.matrix()
+                if os.environ.get('REDESK_NATIVE_SCANNER'):
+                    self.assertIsNotNone(service._matrix_worker)
+                    self.assertFalse(service._matrices)
                 root_node = overview['nodes'][0]
                 scoped = service.matrix(relative=root_node['relative'])
                 node = scoped['nodes'][0]

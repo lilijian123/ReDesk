@@ -1,6 +1,6 @@
 mod classify;
 mod duplicates;
-mod matrix;
+pub(super) mod matrix;
 mod query;
 mod resident;
 mod walk;

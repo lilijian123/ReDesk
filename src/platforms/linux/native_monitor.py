@@ -13,7 +13,8 @@ def available():
 
 
 class Worker:
-    def __init__(self, domain):
+    def __init__(self, domain, executable=None):
+        self._executable = executable
         self._domain = domain
         self._process = None
         self._closed = False
@@ -28,7 +29,7 @@ class Worker:
                 raise ValueError('系统监测服务已关闭')
             if self._process is None:
                 self._process = subprocess.Popen(
-                    [os.environ['REDESK_NATIVE_MONITOR'], '--native-monitor', self._domain],
+                    [self._executable or os.environ['REDESK_NATIVE_MONITOR'], '--native-monitor', self._domain],
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding='utf-8',
                 )
             process = self._process

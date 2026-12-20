@@ -132,26 +132,15 @@ def duplicates(batch, cancel, progress, minimum, workers):
     return DuplicateResult(groups=groups, snapshot_complete=batch.complete, **data)
 
 
-def matrix(batch, cancel):
-    from ...core.batch import record_key
+def matrix_snapshot(batch):
+    return dict(roots=[dict(root=str(s.root), directories=s.directories,
+                            files=[(r.relative, r.size, r.modified_ns) for r in s.files.values()])
+                       for s in batch.snapshots])
 
-    chars = set()
-    roots = []
-    for snapshot in batch.snapshots:
-        root = str(snapshot.root)
-        files = [(record.relative, record.size, record.modified_ns, record_key(record))
-                 for record in snapshot.files.values()]
-        for name in (root, *snapshot.directories):
-            if not name.isascii():
-                chars.update(char for char in name if not char.isascii())
-        for relative, *_ in files:
-            if not relative.isascii():
-                chars.update(char for char in relative if not char.isascii())
-        roots.append(dict(root=root, directories=snapshot.directories, files=files))
+
+def matrix(batch, cancel):
     try:
-        return asyncio.run(_run('matrix', dict(
-            roots=roots, casefold={char: char.casefold() for char in chars if char.casefold() != char},
-        ), cancel))
+        return asyncio.run(_run('matrix', matrix_snapshot(batch), cancel))
     except UnsupportedNames:
         return None
 

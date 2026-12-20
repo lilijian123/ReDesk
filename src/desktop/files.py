@@ -58,6 +58,9 @@ class FileService:
         self._records = {}
         self._readonly = {}
         self._row_cache = OrderedDict()
+        self._matrix_worker = None
+        self._matrix_scope = None
+        self._matrix_lock = threading.Lock()
         self._matrices = {}
         self._matrix_parents = {}
         self._previews = {}
@@ -156,6 +159,7 @@ class FileService:
             self._group_index = {'cleanup': {}, 'large': {}, 'duplicates': {}}
             self._record_groups = {'cleanup': {}, 'large': {}, 'duplicates': {}}
             self._row_cache.clear()
+            self._close_matrix()
             self._matrices.clear()
             self._matrix_parents.clear()
             self._roots = [str(path) for path in paths]
@@ -235,6 +239,7 @@ class FileService:
         self._record_groups = {tool: {record: group for group in groups.values() for record in group.records}
                                for tool, groups in self._group_index.items()}
         self._row_cache.clear()
+        self._close_matrix()
         self._matrices.clear()
         self._matrix_parents.clear()
         self._metrics = dict(files=len(batch.files), bytes=batch.total_bytes, completed=batch.complete,
@@ -454,6 +459,40 @@ class FileService:
             self._previews.clear()
             return self.state()
 
+    def _close_matrix(self):
+        if self._matrix_worker:
+            self._matrix_worker.close()
+            self._matrix_worker = self._matrix_scope = None
+
+    def _matrix_page(self, batch, scope, relative, generation):
+        from ..platforms.linux import native_scanner
+        from ..platforms.linux.native_monitor import Worker
+
+        with self._matrix_lock:
+            with self._lock:
+                if self._closed or generation != self._generation:
+                    raise ValueError('扫描结果已更新，请刷新矩阵')
+                if self._matrix_worker is None:
+                    self._matrix_worker = Worker('matrix', os.environ['REDESK_NATIVE_SCANNER'])
+                worker = self._matrix_worker
+                load = scope != self._matrix_scope
+            try:
+                request = dict(relative=relative)
+                if load:
+                    request['snapshot'] = native_scanner.matrix_snapshot(batch)
+                page = worker.call('load' if load else 'page', request)
+            except (OSError, ValueError):
+                with self._lock:
+                    if worker is self._matrix_worker:
+                        self._close_matrix()
+                raise
+            with self._lock:
+                if worker is not self._matrix_worker or generation != self._generation:
+                    raise ValueError('扫描结果已更新，请刷新矩阵')
+                self._matrix_scope = scope
+            page['breadcrumbs'].insert(0, dict(relative='', name=scope or '所有位置'))
+            return dict(relative=relative, generation=generation, **page)
+
     def matrix(self, scope='', relative=''):
         with self._lock:
             if self._busy:
@@ -464,25 +503,25 @@ class FileService:
             analysis = self._matrices.get(scope)
             parents = self._matrix_parents.get(scope, {})
             cancel = self._cancel
+        if not isinstance(relative, str):
+            raise ValueError('矩阵目录已失效，请返回根目录')
+        if system.NAME == 'Linux' and os.environ.get('REDESK_NATIVE_SCANNER') and all(
+                snapshot.backend == 'rust' for snapshot in batch.snapshots):
+            return self._matrix_page(batch, scope, relative, generation)
         if analysis is None:
-            if system.NAME == 'Linux':
-                from ..platforms.linux import native_scanner
-                if native_scanner.available():
-                    analysis = native_scanner.matrix(batch, cancel)
-            if analysis is None:
-                analysis = build_matrix(batch, cancel=cancel)
+            analysis = build_matrix(batch, cancel=cancel)
             with self._lock:
                 if generation != self._generation or analysis is None:
                     raise ValueError('扫描结果已更新，请刷新矩阵')
                 self._matrices[scope] = analysis
-                self._matrix_parents[scope] = analysis['parents'] if isinstance(analysis, dict) else {
+                self._matrix_parents[scope] = {
                     entry.relative: (parent, entry.name) for parent, entries in analysis.children.items()
                     for entry in entries if isinstance(entry, DirectoryEntry)}
                 parents = self._matrix_parents[scope]
-        children = analysis['nodes'] if isinstance(analysis, dict) else analysis.children
-        if not isinstance(relative, str) or relative not in children:
+        children = analysis.children
+        if relative not in children:
             raise ValueError('矩阵目录已失效，请返回根目录')
-        nodes = children[relative] if isinstance(analysis, dict) else self._matrix_nodes(batch, children[relative])
+        nodes = self._matrix_nodes(batch, children[relative])
         breadcrumbs = []
         cursor = relative
         while cursor:
@@ -746,6 +785,7 @@ class FileService:
     def shutdown(self):
         with self._lock:
             self._closed = True
+            self._close_matrix()
             self._cancel.set()
             self._duplicate_cancel.set()
             self._generation += 1

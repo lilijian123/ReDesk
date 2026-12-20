@@ -50,6 +50,21 @@ pub(crate) fn run(domain: &str) -> Result<(), String> {
             let mut state = control::ControlMonitor::default();
             serve(|action, payload| control::handle(action, payload, &mut state))
         }
+        "matrix" => {
+            let mut tree = None;
+            serve(|action, mut payload| {
+                if action == "load" {
+                    tree = Some(super::scanner::matrix::Tree::build(
+                        payload["snapshot"].take(),
+                    )?);
+                } else if action != "page" {
+                    return Err("未知的矩阵请求".into());
+                }
+                tree.as_mut()
+                    .ok_or("矩阵索引已失效")?
+                    .page(payload["relative"].as_str().ok_or("无效的矩阵目录")?)
+            })
+        }
         "directory" => {
             let mut state = directory::DirectoryMonitor::default();
             serve(|action, payload| {
