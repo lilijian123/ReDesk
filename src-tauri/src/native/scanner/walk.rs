@@ -16,6 +16,8 @@ fn absolute_path(value: &Value) -> Result<PathBuf, String> {
     Ok(path.into())
 }
 
+pub(super) type Row = (String, u64, i128, u64, u64, i128);
+
 pub(super) fn scan(
     options: Value,
     mut progress: impl FnMut(Value) -> Result<(), String>,
@@ -30,6 +32,11 @@ pub(super) fn scan(
             .collect()
     };
     let exclusions = paths("exclusions")?;
+    let ignored_files = if options["ignored_files"].is_null() {
+        HashSet::new()
+    } else {
+        paths("ignored_files")?
+    };
     let virtual_paths = paths("virtual_paths")?;
     let minimum = options["minimum"].as_u64().ok_or("最小文件大小无效")?;
     let limit = match &options["limit"] {
@@ -164,7 +171,7 @@ pub(super) fn scan(
                     directories.push(relative.to_owned());
                 }
                 Ok(info) if info.is_file() => {
-                    if info.size() < minimum {
+                    if info.size() < minimum || ignored_files.contains(&path) {
                         continue;
                     }
                     if limit.is_some_and(|limit| files.len() as u64 >= limit) {
@@ -192,6 +199,10 @@ pub(super) fn scan(
     let mut snapshot = json!({
         "directories": directories, "skipped": skipped, "errors": errors, "truncated": truncated,
     });
+    if !options["policy"].is_null() && !cancelled && !is_cancelled() {
+        report("分类与索引", files.len(), directories.len(), skipped)?;
+        snapshot["index"] = super::classify::index(options["policy"].clone(), &files)?;
+    }
     snapshot["files"] = serde_json::to_value(&files).map_err(|error| error.to_string())?;
     report("扫描完成", files.len(), directories.len(), skipped)?;
     snapshot["cancelled"] = json!(cancelled || is_cancelled());

@@ -77,19 +77,7 @@ _SPECIAL = {
 _AUTO = object()
 
 
-def classify_cleanup(snapshot, *, platform=None, environ=None, home=None, now=None, running=_AUTO, cancel=None,
-                     protected_only=False):
-    """精确目录前缀匹配；未知文件不成为清理候选。同一文件只有一个归属。"""
-    windows = (platform or system.NAME) == 'Windows'
-    environ = os.environ if environ is None else environ
-    home = home if home is not None else Path.home()
-    home = home.as_posix() if isinstance(home, Path) else str(home)
-    now = time.time() if now is None else now
-    if cancel is not None and cancel.is_set():
-        return None
-    running = running_applications() if running is _AUTO else running
-    running = None if running is None else {name.casefold().removesuffix('.exe') for name in running}
-
+def cleanup_rules(windows, environ, home):
     def parts(path):
         path = path.as_posix() if isinstance(path, Path) else str(path)
         values = (PureWindowsPath(ntpath.normpath(path)).parts if windows else PurePosixPath(posixpath.normpath(path)).parts)
@@ -163,6 +151,23 @@ def classify_cleanup(snapshot, *, platform=None, environ=None, home=None, now=No
     for path in ((join(local, 'Docker'), join(local, 'containers')) if windows else ('/var/lib/docker', '/var/lib/containers', join(home, '.local/share/containers'))):
         add(path, 'containers', 'managed', '容器镜像与数据', 'high', '可能包含镜像、卷和服务数据；请使用容器工具管理，禁止逐文件回收。')
 
+    return rules, parts
+
+
+def classify_cleanup(snapshot, *, platform=None, environ=None, home=None, now=None, running=_AUTO, cancel=None,
+                     protected_only=False, indexed=None):
+    """精确目录前缀匹配；未知文件不成为清理候选。同一文件只有一个归属。"""
+    windows = (platform or system.NAME) == 'Windows'
+    environ = os.environ if environ is None else environ
+    home = home if home is not None else Path.home()
+    home = home.as_posix() if isinstance(home, Path) else str(home)
+    now = time.time() if now is None else now
+    if cancel is not None and cancel.is_set():
+        return None
+    running = running_applications() if running is _AUTO else running
+    running = None if running is None else {name.casefold().removesuffix('.exe') for name in running}
+
+    rules, parts = cleanup_rules(windows, environ, home)
     root_parts = parts(snapshot.root)
     relative_parents = {}
 
@@ -176,15 +181,16 @@ def classify_cleanup(snapshot, *, platform=None, environ=None, home=None, now=No
             relative_parents[parent] = parts(parent) if parent else ()
         return relative_parents[parent] + (name.casefold() if windows else name,)
 
-    native = None
-    if not windows and getattr(snapshot, 'backend', None) == 'rust':
+    native = indexed
+    if indexed is None and not windows and getattr(snapshot, 'backend', None) == 'rust':
         from ..platforms.linux import native_scanner
         if native_scanner.available():
             native = native_scanner.classify(snapshot, rules, now - WEEK, protected_only, cancel)
             if native is None:
                 return None
-            lookup = {rule[0]: rule for entries in rules.values() for rule in entries}
-            lookup.update(_SPECIAL)
+    if native is not None:
+        lookup = {rule[0]: rule for entries in rules.values() for rule in entries}
+        lookup.update(_SPECIAL)
 
     manifest_dirs = {}
     marker_names = {'cargo.toml' if windows else 'Cargo.toml', 'pom.xml', 'package.json'}
@@ -282,7 +288,7 @@ def classify_cleanup(snapshot, *, platform=None, environ=None, home=None, now=No
         items[key].records.append(record)
         by_file[relative] = items[key]
     order = {key: number for number, key in enumerate(CATEGORIES)}
-    for item in items.values():
+    for item in items.values() if indexed is None else ():
         item.records.sort(key=lambda record: (-record.size, record.relative))
     result = sorted(items.values(), key=lambda item: (order[item.category], ('low', 'medium', 'high').index(item.risk), -item.size))
     return CleanupAnalysis(snapshot, tuple(result), by_file)

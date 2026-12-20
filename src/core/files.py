@@ -53,6 +53,7 @@ class DirectorySnapshot:
     free_bytes: int | None
     directories: tuple = ()
     backend: str = 'python'
+    scan_index: dict | None = None
 
     @property
     def total_bytes(self):

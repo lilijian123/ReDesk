@@ -6,12 +6,15 @@ use std::collections::HashSet;
 #[derive(Deserialize)]
 struct Input {
     root: String,
+    #[serde(default)]
     files: Vec<(String, i128)>,
     // Prefixes include a trailing slash and are ordered deepest first.
     rules: Vec<(String, String, String, bool)>,
     system: Vec<String>,
     cutoff: f64,
     protected_only: bool,
+    #[serde(default)]
+    large: bool,
 }
 
 fn weight(name: &str, parent: &str) -> bool {
@@ -45,9 +48,43 @@ fn weight(name: &str, parent: &str) -> bool {
 
 pub(super) fn classify(options: Value) -> Result<Value, String> {
     let input: Input = serde_json::from_value(options).map_err(|e| e.to_string())?;
+    let files = input
+        .files
+        .iter()
+        .map(|(p, t)| (p.as_str(), *t))
+        .collect::<Vec<_>>();
+    Ok(json!(match_files(&input, &files)?))
+}
+
+// Group offsets refer to this scan's rows, so paths never need a second IPC trip.
+pub(super) fn index(policy: Value, rows: &[super::walk::Row]) -> Result<Value, String> {
+    let input: Input = serde_json::from_value(policy).map_err(|e| e.to_string())?;
+    let files: Vec<_> = rows.iter().map(|r| (r.0.as_str(), r.2)).collect();
+    let mut groups = std::collections::BTreeMap::<&str, Vec<usize>>::new();
+    for (i, key) in match_files(&input, &files)? {
+        groups.entry(key).or_default().push(i);
+    }
+    let mut large = Vec::new();
+    if input.large {
+        large.extend(
+            rows.iter()
+                .enumerate()
+                .filter_map(|(i, r)| (r.1 >= 1024 * 1024).then_some(i)),
+        );
+    }
+    for ids in groups.values_mut().chain(std::iter::once(&mut large)) {
+        ids.sort_unstable_by_key(|&i| (std::cmp::Reverse(rows[i].1), &rows[i].0));
+    }
+    Ok(json!({"groups":groups,"large":large}))
+}
+
+fn match_files<'a>(
+    input: &'a Input,
+    files: &[(&str, i128)],
+) -> Result<Vec<(usize, &'a str)>, String> {
     let mut builds = HashSet::new();
     if !input.protected_only {
-        for (relative, _) in &input.files {
+        for &(relative, _) in files {
             let name = relative.rsplit('/').next().unwrap();
             let folder = match name {
                 "Cargo.toml" | "pom.xml" => "target",
@@ -123,14 +160,13 @@ pub(super) fn classify(options: Value) -> Result<Value, String> {
         .build()
         .map_err(|e| e.to_string())?;
     let matches: Vec<_> = pool.install(|| {
-        input
-            .files
+        files
             .par_iter()
             .enumerate()
             .filter_map(|(i, (path, mtime))| classify(path, *mtime).map(|key| (i, key)))
             .collect()
     });
-    Ok(json!(matches))
+    Ok(matches)
 }
 
 #[test]

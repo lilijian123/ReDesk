@@ -236,7 +236,7 @@ class DirectoryService:
                             key = str(parent / marker)
                             if key in old.files:
                                 context[key] = old.files[key]
-                partial = replace(old, files=context, timestamp=time.time(),
+                partial = replace(old, files=context, timestamp=time.time(), scan_index=None,
                                   backend='python' if len(changed) < 64 else old.backend)
                 analysis = classify_cleanup(partial, cancel=self._stop)
                 return partial, analysis, patch
@@ -244,14 +244,16 @@ class DirectoryService:
             from ..platforms.linux import native_scanner
             if native_scanner.available() and not path.is_relative_to('/usr'):
                 try:
-                    snapshot = native_scanner.scan(path, self._stop, None, 0, excluded)
+                    snapshot = native_scanner.scan(path, self._stop, None, 0, excluded, purpose='cleanup')
                 except native_scanner.UnsupportedNames:
                     pass
                 else:
                     if snapshot is None:
                         return None, None, None
-                    analysis = classify_cleanup(snapshot, cancel=self._stop)
-                    return replace(snapshot, directories=frozenset(snapshot.directories)), analysis, None
+                    index = snapshot.scan_index
+                    analysis = classify_cleanup(snapshot, cancel=self._stop,
+                                                indexed=index['matches'] if index else None)
+                    return replace(snapshot, scan_index=None, directories=frozenset(snapshot.directories)), analysis, None
         snapshot = scan_directory(path, cancel=self._stop, backend='python', exclude_paths=excluded)
         return snapshot, classify_cleanup(snapshot, cancel=self._stop), None
 

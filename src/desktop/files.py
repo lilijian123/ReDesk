@@ -181,14 +181,8 @@ class FileService:
                 try:
                     batch = scan_batch(paths, cancel=cancel, progress=progress,
                                        minimum_bytes=minimum if self._purpose == 'duplicates' else 0,
-                                       exclude_paths=() if files_only else exclusions)
-                    # 矩阵的路径剪枝会跳过整棵目录。单文件仅按普通文件键排除，即使扫描中
-                    # 同名路径变为目录也不会漏扫子项。此时新快照尚未建立索引或参与内容比对。
-                    if files_only and exclusions:
-                        for snapshot in batch.snapshots:
-                            for item in exclusions:
-                                if item.is_relative_to(snapshot.root):
-                                    snapshot.files.pop(item.relative_to(snapshot.root).as_posix(), None)
+                                       exclude_paths=() if files_only else exclusions, purpose=self._purpose,
+                                       ignored_files=exclusions if files_only else ())
                     with self._lock:
                         if generation != self._generation:
                             return
@@ -705,7 +699,7 @@ class FileService:
             with self._lock:
                 self._reports.appendleft({**report, 'results': [dict(item) for item in report['results']]})
             excluded = {record_key(item.record) for item in result.results if item.state in ('成功', '跳过')}
-            snapshots = tuple(replace(snapshot, files={key: record for key, record in snapshot.files.items()
+            snapshots = tuple(replace(snapshot, scan_index=None, files={key: record for key, record in snapshot.files.items()
                               if record_key(record) not in excluded}) for snapshot in batch.snapshots)
             updated = ScanBatch(snapshots, batch.errors, batch.elapsed, batch.cancelled)
             analysis = analyze_batch(updated, purpose=self._purpose)

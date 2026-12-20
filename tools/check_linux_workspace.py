@@ -468,6 +468,29 @@ class LinuxWorkspaceTests(TestCase):
             finally:
                 service.shutdown()
 
+    @skipUnless(os.environ.get('REDESK_NATIVE_SCANNER'), '需要原生扫描器')
+    def test_scan_indexes_match_reference_without_second_classification(self):
+        from src.core.batch import analyze_batch
+        from src.platforms.linux import native_scanner
+
+        with TemporaryDirectory() as base:
+            root = Path(base)
+            for name in ('b.gguf', 'a.gguf', 'ignored.gguf', 'dir/__pycache__/mod.pyc', 'data'):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open('wb') as file:
+                    file.truncate(2**20)
+            ignored = root / 'ignored.gguf'
+            for purpose in ('cleanup', 'large', 'duplicates'):
+                reference = analyze_batch(scan_batch([root], exclude_paths=[ignored]), purpose=purpose)
+                with patch.object(native_scanner, 'classify', side_effect=AssertionError):
+                    batch = scan_batch([root], purpose=purpose, ignored_files=[ignored])
+                    result = analyze_batch(batch, purpose=purpose)
+                self.assertEqual(result.cleanup.items, reference.cleanup.items)
+                self.assertEqual(result.cleanup.by_file, reference.cleanup.by_file)
+                self.assertEqual(result.large_records, reference.large_records)
+                self.assertNotIn(str(ignored), batch.files)
+
     def test_scan_exclusions_prune_nested_directories_and_files(self):
         with TemporaryDirectory() as base:
             root = Path(base)

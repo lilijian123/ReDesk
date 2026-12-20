@@ -78,38 +78,53 @@ async def _run(operation, options, cancel, progress=None, *, timeout=None, keep_
                 await process.wait()
 
 
-def scan(root, cancel, progress, minimum, exclusions):
+def scan(root, cancel, progress, minimum, exclusions, *, purpose=None, ignored_files=()):
+    policy = None
+    if purpose in ('cleanup', 'large', 'duplicates'):
+        from ...core.cleanup import cleanup_rules, WEEK
+        rules, _ = cleanup_rules(False, os.environ, Path.home().as_posix())
+        policy = _policy(root, rules, time.time() - WEEK, purpose != 'cleanup')
+        policy['large'] = purpose == 'large'
     system = root.is_relative_to('/usr')
     if system:
         from ...core.system_scan import _SCAN_FILE_LIMIT, _SCAN_SECONDS
     started = time.monotonic()
     data = asyncio.run(_run('scan', dict(
-        root=str(root), minimum=minimum, exclusions=sorted(map(str, exclusions)),
+        root=str(root), minimum=minimum, policy=policy, ignored_files=list(map(str, ignored_files)),
+        exclusions=sorted(map(str, exclusions)),
         virtual_paths=list(map(str, _LINUX_VIRTUAL)), limit=_SCAN_FILE_LIMIT if system else None,
     ), cancel, (lambda update: progress(ScanProgress(**update))) if progress else None,
         timeout=_SCAN_SECONDS if system else None, keep_partial=not system))
     if data is None:
         return None
     files = {entry[0]: FileRecord(root, *entry) for entry in data['files']}
+    index = data.get('index')
+    if index is not None:
+        names = list(files)
+        index = dict(purpose=purpose, matches={names[i]: key for key, ids in index['groups'].items() for i in ids},
+                     large=tuple(files[names[i]] for i in index['large']))
     cancelled = cancel.is_set() or data['cancelled']
     return DirectorySnapshot(root, files, not (data['skipped'] or data['truncated'] or cancelled),
                              data['skipped'], tuple(data['errors']), cancelled, data['truncated'],
                              time.time(), time.monotonic() - started, free_disk_bytes(root),
-                             tuple(data['directories']), 'rust')
+                             tuple(data['directories']), 'rust', index)
 
 
-def classify(snapshot, rules, cutoff, protected_only, cancel):
+def _policy(root, rules, cutoff, protected_only):
     from ...core.files import _LINUX_PROTECTED
 
-    names = list(snapshot.files)
     prefixes = [(str(Path(*parts)).rstrip('/') + '/', key, mode, risk == 'high')
                 for parts in sorted(rules, key=len, reverse=True)
                 for key, _, _, risk, _, mode, _ in rules[parts]]
-    matches = asyncio.run(_run('classify', dict(
-        root=str(snapshot.root).rstrip('/') + '/', cutoff=cutoff, protected_only=protected_only,
-        files=[(name, snapshot.files[name].modified_ns) for name in names],
-        rules=prefixes, system=list(map(str, _LINUX_PROTECTED)),
-    ), cancel or Event()))
+    return dict(root=str(root).rstrip('/') + '/', cutoff=cutoff, protected_only=protected_only,
+                rules=prefixes, system=list(map(str, _LINUX_PROTECTED)))
+
+
+def classify(snapshot, rules, cutoff, protected_only, cancel):
+    names = list(snapshot.files)
+    policy = _policy(snapshot.root, rules, cutoff, protected_only)
+    policy['files'] = [(name, snapshot.files[name].modified_ns) for name in names]
+    matches = asyncio.run(_run('classify', policy, cancel or Event()))
     return None if matches is None else {names[i]: key for i, key in matches}
 
 

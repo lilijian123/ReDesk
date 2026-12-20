@@ -33,6 +33,12 @@ class ScanBatch:
     def files(self):
         records = {}
         for snapshot in self.snapshots:
+            if snapshot.backend == 'rust':
+                # Rust emits canonical relative names under normalized, disjoint Linux roots.
+                prefix = str(snapshot.root).rstrip('/') + '/'
+                for relative, record in snapshot.files.items():
+                    records.setdefault(prefix + relative, record)
+                continue
             for record in snapshot.files.values():
                 records.setdefault(record_key(record), record)
         return records
@@ -92,7 +98,7 @@ class BatchAnalysis:
         return self.snapshot.files.values()
 
 
-def scan_batch(roots, cancel=None, progress=None, *, minimum_bytes=0, exclude_paths=()):
+def scan_batch(roots, cancel=None, progress=None, *, minimum_bytes=0, exclude_paths=(), purpose=None, ignored_files=()):
     start = time.monotonic()
     cancel = cancel if cancel is not None else threading.Event()
     normalized = {}
@@ -116,7 +122,8 @@ def scan_batch(roots, cancel=None, progress=None, *, minimum_bytes=0, exclude_pa
             from ..platforms.linux import native_scanner
             if native_scanner.available():
                 try:
-                    return native_scanner.scan(root, cancel, callback, minimum_bytes, excludes)
+                    return native_scanner.scan(root, cancel, callback, minimum_bytes, excludes,
+                                               purpose=purpose, ignored_files=ignored_files)
                 except native_scanner.UnsupportedNames:
                     pass
         if sys.platform == 'linux' and root.is_relative_to('/usr'):
@@ -138,6 +145,12 @@ def scan_batch(roots, cancel=None, progress=None, *, minimum_bytes=0, exclude_pa
                 snapshot = job.result()
                 if snapshot is None:
                     continue
+                # Native scans filter exact file names before classification. Fallback scans
+                # must also retain children if a formerly excluded file became a directory.
+                if ignored_files and snapshot.scan_index is None:
+                    for item in ignored_files:
+                        if item.is_relative_to(snapshot.root):
+                            snapshot.files.pop(item.relative_to(snapshot.root).as_posix(), None)
                 snapshots[index] = snapshot
                 if snapshot.errors:
                     errors[index] = tuple(f'{root}: {error}' for error in snapshot.errors)
@@ -156,10 +169,17 @@ def analyze_batch(batch, cancel=None, *, purpose=None):
     running = running_applications() if purpose in (None, 'cleanup') else None
     items, by_file = {}, {}
     for snapshot in (() if purpose == 'matrix' else batch.snapshots):
+        index = snapshot.scan_index if snapshot.scan_index and snapshot.scan_index['purpose'] == purpose else None
         cleanup = classify_cleanup(snapshot, running=running, cancel=cancel,
+                                   indexed=index['matches'] if index is not None else None,
                                    protected_only=purpose in ('large', 'duplicates'))
         if cleanup is None:
             return None
+        if index is not None and len(batch.snapshots) == 1:
+            prefix = str(snapshot.root).rstrip('/') + '/'
+            cleanup.snapshot = batch
+            cleanup.by_file = {prefix + name: item for name, item in cleanup.by_file.items()}
+            return BatchAnalysis(batch, cleanup, index['large'] if purpose == 'large' else ())
         for item in cleanup.items:
             merged = items.setdefault(item.key, CleanupItem(item.key, item.category, item.name, item.risk,
                                                            item.reason, recommended=item.recommended))
