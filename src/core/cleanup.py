@@ -66,6 +66,14 @@ def running_applications():
     return names
 
 
+_SPECIAL = {
+    'system-path': ('system-path', 'protected', '系统管理路径', 'high', '仅供查看；软件包文件由系统包管理器处理。', 'all', ()),
+    'ai-weights': ('ai-weights', 'ai', 'AI 模型权重', 'high', '核对引用路径后可迁移至外部存储，并更新加载配置。', 'all', ()),
+    'pt-review': ('pt-review', 'protected', '待核对的 PT 文件', 'high', '可能是模型文件，请先确认用途和引用路径。', 'all', ()),
+    'pycache': ('pycache', 'build', 'Python 字节码缓存', 'medium', '可重新生成；首次启动 Python 程序可能重新编译。', 'all', ()),
+    'build': ('build', 'build', '已识别项目的构建产物', 'medium', '通过 Cargo.toml / pom.xml / package.json 确认项目；清理后需重新构建。', 'all', ()),
+}
+
 _AUTO = object()
 
 
@@ -168,9 +176,19 @@ def classify_cleanup(snapshot, *, platform=None, environ=None, home=None, now=No
             relative_parents[parent] = parts(parent) if parent else ()
         return relative_parents[parent] + (name.casefold() if windows else name,)
 
+    native = None
+    if not windows and getattr(snapshot, 'backend', None) == 'rust':
+        from ..platforms.linux import native_scanner
+        if native_scanner.available():
+            native = native_scanner.classify(snapshot, rules, now - WEEK, protected_only, cancel)
+            if native is None:
+                return None
+            lookup = {rule[0]: rule for entries in rules.values() for rule in entries}
+            lookup.update(_SPECIAL)
+
     manifest_dirs = {}
     marker_names = {'cargo.toml' if windows else 'Cargo.toml', 'pom.xml', 'package.json'}
-    for index, relative in enumerate(() if protected_only else snapshot.files):
+    for index, relative in enumerate(() if protected_only or native is not None else snapshot.files):
         if index % 4096 == 0 and cancel is not None and cancel.is_set():
             return None
         name = relative.rsplit('/', 1)[-1]
@@ -185,32 +203,31 @@ def classify_cleanup(snapshot, *, platform=None, environ=None, home=None, now=No
     protected_rules = {prefix: next(rule for rule in entries if rule[3] == 'high')
                        for prefix, entries in rules.items() if any(rule[3] == 'high' for rule in entries)}
     items, by_file = {}, {}
-    for index, (relative, record) in enumerate(snapshot.files.items()):
+    candidates = snapshot.files if native is None else native
+    for index, relative in enumerate(candidates):
+        record = snapshot.files[relative]
         if index % 4096 == 0 and cancel is not None and cancel.is_set():
             return None
         path = root_parts + relative_parts(relative)
-        matched = None
-        if any(value in protected_names for value in path):
+        matched = lookup[native[relative]] if native is not None else None
+        if not matched and any(value in protected_names for value in path):
             matched = ('maintenance', 'protected', '系统维护 / 回收站数据', 'high', '请使用系统存储或回收站管理；不逐文件处理维护数据。', 'all', ())
         if not matched:
             # 保护规则优先于任何更深的缓存/临时目录，包括环境变量指定的重叠位置。
             matched = next((protected_rules[path[:length]] for length in range(len(path)-1, 0, -1)
                             if path[:length] in protected_rules), None)
         if not matched and protected_cleanup_path(record.path):
-            matched = ('system-path', 'protected', '系统管理路径', 'high',
-                       '仅供查看；软件包文件由系统包管理器处理。', 'all', ())
+            matched = _SPECIAL['system-path']
         basename = path[-1].casefold()
         weight = basename.endswith(('.gguf', '.safetensors', '.ckpt', '.pth', '.onnx'))
-        if basename.endswith(('.bin', '.pt')):
+        if not matched and basename.endswith(('.bin', '.pt')):
             stem = basename.rsplit('.', 1)[0]
             weight = (path[-2].casefold() in ('models', 'weights', 'checkpoints')
                       or re.fullmatch(r'(?:pytorch_model|adapter_model|model|weights|checkpoint)(?:-\d+-of-\d+)?', stem) is not None)
         if not matched and weight:
-            matched = ('ai-weights', 'ai', 'AI 模型权重', 'high',
-                       '核对引用路径后可迁移至外部存储，并更新加载配置。', 'all', ())
+            matched = _SPECIAL['ai-weights']
         elif not matched and basename.endswith('.pt'):
-            matched = ('pt-review', 'protected', '待核对的 PT 文件', 'high',
-                       '可能是模型文件，请先确认用途和引用路径。', 'all', ())
+            matched = _SPECIAL['pt-review']
         if protected_only and not matched:
             continue
         for length in range(len(path) - 1, 0, -1):
@@ -236,14 +253,14 @@ def classify_cleanup(snapshot, *, platform=None, environ=None, home=None, now=No
                 break
         if not matched and not any(value in environment_dirs for value in path):
             if '__pycache__' in path[:-1] and path[-1].endswith('.pyc'):
-                matched = ('pycache', 'build', 'Python 字节码缓存', 'medium', '可重新生成；首次启动 Python 程序可能重新编译。', 'all', ())
+                matched = _SPECIAL['pycache']
             else:
                 for length in range(len(path) - 1, 0, -1):
                     markers = manifest_dirs.get(path[:length], ())
                     folder = path[length] if length < len(path) else ''
                     if ((folder == 'target' and any(name in markers for name in ('cargo.toml' if windows else 'Cargo.toml', 'pom.xml')))
                             or (folder == '.next' and 'package.json' in markers)):
-                        matched = ('build', 'build', '已识别项目的构建产物', 'medium', '通过 Cargo.toml / pom.xml / package.json 确认项目；清理后需重新构建。', 'all', ())
+                        matched = _SPECIAL['build']
                         break
         if not matched:
             continue

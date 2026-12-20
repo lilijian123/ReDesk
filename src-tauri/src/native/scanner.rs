@@ -1,3 +1,4 @@
+mod classify;
 mod duplicates;
 mod matrix;
 mod query;
@@ -27,6 +28,7 @@ pub(crate) fn run(operation: &str, request: &Path, result: &Path) -> Result<(), 
         let options = serde_json::from_reader(input).map_err(|error| error.to_string())?;
         let progress = |value| write_line(&mut stdout, json!({"progress": value}));
         let data = match operation {
+            "classify" => classify::classify(options),
             "scan" => walk::scan(options, progress),
             "duplicates" => duplicates::duplicates(options, progress),
             "matrix" => matrix::matrix(options),

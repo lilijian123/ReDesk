@@ -111,6 +111,38 @@ class LinuxWorkspaceTests(TestCase):
             self.assertFalse(stale.groups)
             self.assertEqual(stale.skipped, 1)
 
+    @skipUnless(os.environ.get('REDESK_NATIVE_SCANNER'), '需要已构建的 Rust 扫描器')
+    def test_native_cleanup_matches_python(self):
+        from dataclasses import replace
+        from threading import Event
+        from src.platforms.linux import native_scanner
+
+        with TemporaryDirectory() as base:
+            root = Path(base)
+            for name in ('模型.GGUF', 'model-01-of-02.bin', 'weights/a.bin', 'other.pt',
+                         'plain.bin', 'old.tmp', 'old.txt', 'private/.env', 'Downloads/a.tmp',
+                         'pkg/Cargo.toml', 'pkg/target/debug/app', 'pkg/targeted/app',
+                         'web/package.json', 'web/.next/asset', 'lib/__pycache__/a.pyc',
+                         '.cache/pip/data', '.cache/pip/token', '.cache/pipeline/data',
+                         '.cache/chromium/Profile 1/Cache/data', '.cache/chromium/Default/History',
+                         '.cache/mozilla/firefox/user/cache2/data', '.cache/thumbnails/icon',
+                         '.cache/huggingface/pip/asset', '.local/share/Trash/files/a'):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+                if name.startswith(('old', 'private', 'Downloads')):
+                    os.utime(path, (1, 1))
+            snapshot = native_scanner.scan(root, Event(), None, 0, [])
+            for protected in (False, True):
+                options = dict(home=root, environ={}, running={'chromium'}, now=time.time(),
+                               protected_only=protected)
+                expected = classify_cleanup(replace(snapshot, backend='python'), **options)
+                with patch('src.core.cleanup.protected_cleanup_path', side_effect=AssertionError):
+                    actual = classify_cleanup(snapshot, **options)
+                self.assertEqual(actual.items, expected.items)
+                self.assertEqual(actual.by_file, expected.by_file)
+                self.assertTrue(actual.readonly_records())
+
     def test_residue_confidence_keeps_review_paths_out_of_recycle(self):
         def entry(path):
             return dict(path=path, owner='example-app', evidence='fixture', identity=(1, 2, 3))

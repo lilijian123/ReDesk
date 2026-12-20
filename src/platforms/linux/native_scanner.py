@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
+from threading import Event
 
 from ...core.files import DirectorySnapshot, FileRecord, ScanProgress, _LINUX_VIRTUAL, free_disk_bytes
 
@@ -95,6 +96,21 @@ def scan(root, cancel, progress, minimum, exclusions):
                              data['skipped'], tuple(data['errors']), cancelled, data['truncated'],
                              time.time(), time.monotonic() - started, free_disk_bytes(root),
                              tuple(data['directories']), 'rust')
+
+
+def classify(snapshot, rules, cutoff, protected_only, cancel):
+    from ...core.files import _LINUX_PROTECTED
+
+    names = list(snapshot.files)
+    prefixes = [(str(Path(*parts)).rstrip('/') + '/', key, mode, risk == 'high')
+                for parts in sorted(rules, key=len, reverse=True)
+                for key, _, _, risk, _, mode, _ in rules[parts]]
+    matches = asyncio.run(_run('classify', dict(
+        root=str(snapshot.root).rstrip('/') + '/', cutoff=cutoff, protected_only=protected_only,
+        files=[(name, snapshot.files[name].modified_ns) for name in names],
+        rules=prefixes, system=list(map(str, _LINUX_PROTECTED)),
+    ), cancel or Event()))
+    return None if matches is None else {names[i]: key for i, key in matches}
 
 
 def duplicates(batch, cancel, progress, minimum, workers):
