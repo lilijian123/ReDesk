@@ -96,14 +96,14 @@ export function reportText(name:string, key:Key|undefined, sample:AiSample|undef
   } else if (sample) {
     const values = resources(sample)
     lines.push('采样 '+duration(sample.window_seconds)+' · '+sample.sample_count+' 个样本',
-      'RSS '+resourceValue('rss',values.rss.value)+' · CPU '+resourceValue('cpu',values.cpu.value)+' · I/O '+resourceValue('io',values.io.value))
+      'RSS '+resourceValue('rss',values.rss.value)+' · CPU '+resourceValue('cpu',values.cpu.value)+' · 读取 '+resourceValue('io',sample.metrics.read_bps)+' · 写入 '+resourceValue('io',sample.metrics.write_bps))
   }
   if (diagnosis) {
     lines.push('',(file?'结论':statuses[diagnosis.status])+'：'+diagnosis.summary,
       (file?'文件用途':'进程行为')+'：'+diagnosis.behavior)
-    if (diagnosis.findings.length) lines.push((file?'删除影响':'异常分析')+'：'+diagnosis.findings.join('；'))
+    if (diagnosis.findings.length) lines.push((file?'删除影响':'当前占用与近期变化')+'：'+diagnosis.findings.join('；'))
     const prediction = diagnosis.prediction
-    if (!file && prediction) lines.push('趋势预测（置信度'+confidence[prediction.confidence]+'）：'+prediction.description)
+    if (!file && prediction) lines.push('未来 5 分钟趋势（置信度'+confidence[prediction.confidence]+'）：'+prediction.description)
   } else lines.push('',fallback)
   if (choices.length) lines.push('','推荐操作',...choices.map(choice=>choice.label+'：'+choice.detail))
   return [...lines,'','AI 分析仅供参考，未自动执行任何操作。'].join('\n')

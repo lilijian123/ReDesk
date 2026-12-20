@@ -17,7 +17,7 @@ const sample:AiSample = {
   captured_at:1000, sample_count:41, window_seconds:40, metrics:{rss:104857600,uss:null,cpu_percent:2.25,read_bps:0,write_bps:null,threads:8},
   trends:{rss:[[0,94371840],[40,104857600]],cpu_percent:[[0,null],[40,2.25]],read_bps:[[0,null],[40,0]],write_bps:[[0,null],[40,null]]},
 }
-const diagnosis:AiDiagnosis = {status:'risk',summary:'驻留内存增长，请检查负载。',behavior:'处理阅读任务。',findings:['观察到内存抬升。'],
+const diagnosis:AiDiagnosis = {status:'risk',summary:'驻留内存增长，请检查负载。',behavior:'处理阅读任务。',findings:['观察到内存抬升。','CPU 平稳。','读取速率回落。'],
   prediction:{confidence:'low',trend:'rising',description:'尚不能判断长期趋势。'},
   recommendations:[{action:'set_limit',priority:'primary',reason:'仅调整软限额。'},{action:'low_priority',priority:'secondary',reason:'让护栏在压力升高时介入。'}]}
 const file:FileRow = {id:'a',name:'model.gguf',bytes:1024,path:'/home/reader/models/model.gguf',category:'ai',risk:'high',readonly:true,group:'weights',reason:'模型文件仅查看'}
@@ -62,6 +62,8 @@ it('进程报告只请求一次，指标来自本地快照，按钮只导航至�
   expect(panel.textContent).toContain('存在风险')
   expect(panel.textContent).toContain('驻留内存增长')
   expect(panel.textContent).toContain('观察到内存抬升')
+  expect(panel.textContent).toContain('读取速率回落')
+  expect(panel.textContent).toContain('未来 5 分钟趋势')
   expect(panel.textContent).toContain('尚不能判断长期趋势')
   expect(panel.textContent).toContain('100 MiB')
   expect(panel.textContent).toContain('2.25%')

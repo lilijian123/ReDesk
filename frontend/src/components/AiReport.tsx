@@ -63,10 +63,11 @@ export function AiFileOverview({file}:{file:FileInfo}) {
 export function AiExplanation({diagnosis,file}:{diagnosis:AiDiagnosis;file:boolean}) {
   const [expanded,setExpanded] = useState(false)
   const {behavior,findings,prediction} = diagnosis
+  const visible = file ? 2 : 3
   const section = useRef<HTMLElement>(null)
   const [clipped,setClipped] = useState(false)
   useLayoutEffect(()=>{
-    if (expanded || findings.length>2) return
+    if (expanded || findings.length>visible) return
     const container = section.current!
     const measure = ()=>setClipped([...container.querySelectorAll('p,li>span')].some(el=>el.scrollHeight>el.clientHeight+1))
     measure()
@@ -74,16 +75,16 @@ export function AiExplanation({diagnosis,file}:{diagnosis:AiDiagnosis;file:boole
     const observer = new ResizeObserver(measure)
     observer.observe(container)
     return ()=>observer.disconnect()
-  },[diagnosis,expanded,findings.length])
-  const expandable = findings.length>2 || clipped || expanded
+  },[diagnosis,expanded,findings.length,visible])
+  const expandable = findings.length>visible || clipped || expanded
   return <section ref={section} className="ai-analysis" aria-label="详细分析" data-collapsed={!expanded}>
     <div><h3>{file?<FileText size={16}/>:<Activity size={16}/>}{file?'文件用途':'进程行为'}</h3><p>{behavior}</p></div>
     {findings.length>0 && <div>
-      <h3><ChartNoAxesCombined size={16}/>{file?'删除影响':'异常分析'}</h3>
-      <ul>{(expanded?findings:findings.slice(0,2)).map((line,i)=><li key={i}><span>{line}</span></li>)}</ul>
+      <h3><ChartNoAxesCombined size={16}/>{file?'删除影响':'当前占用与近期变化'}</h3>
+      <ul>{(expanded?findings:findings.slice(0,visible)).map((line,i)=><li key={i}><span>{line}</span></li>)}</ul>
     </div>}
     {!file && prediction && <div>
-      <h3><ArrowUpRight size={16}/>趋势预测
+      <h3><ArrowUpRight size={16}/>未来 5 分钟趋势
         <span>{trends[prediction.trend]} · 置信度{confidence[prediction.confidence]}</span>
       </h3>
       <p>{prediction.description}</p>

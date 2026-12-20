@@ -139,7 +139,9 @@ def _check_samples(report, summary):
         report.update(status='insufficient', summary='有效样本不足，暂时无法判断资源是否持续异常。', findings=[])
     if report['status'] == 'insufficient':
         report['prediction'] = dict(trend='unknown', confidence='low', description='请积累更多样本后再判断趋势。')
-    elif (count < 10 or seconds < 60) and 'prediction' in report:
+    elif 'prediction' not in report:
+        report['prediction'] = dict(trend='unknown', confidence='low', description='本次未返回趋势判断，可继续采样后重新分析。')
+    elif count < 10 or seconds < 60:
         prediction = report['prediction']
         prediction['confidence'] = 'low'
         if '短' not in prediction['description']:

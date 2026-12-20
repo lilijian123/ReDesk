@@ -1,6 +1,7 @@
 """AI 工作区的本地快照、发送范围与用户操作边界。"""
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -59,13 +60,31 @@ class AiWorkspaceTest(unittest.TestCase):
         self.assertNotIn('cmdline', outgoing['process'])
         self.assertNotIn('snapshot', self.api._ai.ask.return_value)
 
+    def test_inline_process_collects_a_minimum_trend_window(self):
+        service = ProcessService.__new__(ProcessService)
+        service._lock = threading.RLock()
+        service._key, service._pressure = None, {}
+        key = (42, 2.0)
+        service._reading = Mock(return_value=SimpleNamespace(points=[], name='reader'))
+        service._native_process = Mock()
+        service._native_process.basic.side_effect = [
+            (AnalysisSample(key, i, dict(rss=100+i, read_bytes=i*1024)),) for i in range(3)]
+        with patch('src.desktop.resources.matching_process') as process, patch.object(
+                Path, 'read_text', return_value=''), patch('src.desktop.resources.time.sleep') as pause:
+            process.return_value.cmdline.return_value = []
+            outgoing, _, sample = service.ai_context(key)
+        self.assertEqual(pause.call_count, 2)
+        self.assertEqual(outgoing['sample_count'], 3)
+        self.assertEqual(sample['window_seconds'], 2)
+        self.assertEqual(outgoing['metrics']['read_bps'], 1024)
+
     def test_recent_rss_respects_disclosed_limit_and_hides_arguments(self):
         service = ProcessService.__new__(ProcessService)
         service._lock = threading.RLock()
         service._key, service._pressure, service._sample_at = (42, 2.0), {}, time.monotonic()
         history = AnalysisHistory(logical_cpus=1)
-        for i in range(2):
-            service._report = history.add(AnalysisSample(service._key, service._sample_at - 1 + i, dict(rss=i)))
+        for i in range(3):
+            service._report = history.add(AnalysisSample(service._key, service._sample_at - 2 + i, dict(rss=i)))
         service._reading = Mock(return_value=Mock(points=[(i,i) for i in range(60)]))
         service._reading.return_value.name = 'reader'
         with patch('src.desktop.resources.matching_process') as process, patch.object(Path, 'read_text', return_value=''):

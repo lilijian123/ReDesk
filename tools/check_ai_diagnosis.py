@@ -65,7 +65,10 @@ class DiagnosisTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 result = self.ask('```json\n' + json.dumps(REPORT) + '\n```', mode=mode)
                 self.assertEqual(self.sent.get('response_format'), {'type': 'json_object'})
-                self.assertEqual(self.sent['max_tokens'], 600)
+                self.assertEqual(self.sent['max_tokens'], 1000)
+                prompt = self.sent['messages'][0]['content']
+                for field in ('当前 RSS', '整机 CPU', '读取和写入速率', '未来 5 分钟'):
+                    self.assertIn(field, prompt)
                 self.assertEqual(result.get('diagnosis'), {
                     **REPORT, 'recommendations': [{k: v for k, v in LIMIT.items() if k != 'limits'}, PRIORITY]})
                 self.assertEqual(result['actions'], [

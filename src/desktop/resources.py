@@ -464,12 +464,13 @@ class ProcessService:
             report = self._report if (key == self._key and self._sample_at is not None
                                       and time.monotonic() - self._sample_at <= 3) else None
 
-        if report is None or report.samples < 2:
+        if report is None or report.samples < 3 or report.seconds < 2:
             history = AnalysisHistory()
             sample = lambda: self._native_process.basic(key)[0] if self._native_process else sample_analysis(key)
-            history.add(sample())
-            time.sleep(0.5)
             report = history.add(sample())
+            for _ in range(2):
+                time.sleep(1)
+                report = history.add(sample())
 
         process = matching_process(key)
         try:
